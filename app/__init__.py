@@ -1,0 +1,1 @@
+"""InsureAssist application package."""

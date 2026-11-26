@@ -4,23 +4,27 @@ version = "0.1.0"
 description = "GenAI chatbot for insurance policy Q&A with citations and claims triage"
 # Pinned so your laptop, Docker and CI all run the same Python minor version.
 requires-python = ">=3.12"
-# Only what Phase 0 needs. More libraries are added when their phase starts.
+# Only what the current phase needs. More libraries are added when their phase starts.
 dependencies = [
+    "fastapi>=0.165.0",
     "litellm",
+    "pydantic-settings>=2.16.3",
     "python-dotenv",
+    "uvicorn[standard]>=0.54.0",
 ]
 
 [dependency-groups]
 # Tools used while developing, not needed when the app runs in production.
 dev = [
+    "httpx>=0.28.1",
     "pytest",
     "ruff",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# scripts/ is not a package, so tell pytest where to import hello_llm from.
-pythonpath = ["scripts"]
+# "." makes the app package importable; scripts/ is not a package, so it is listed too.
+pythonpath = [".", "scripts"]
 
 [tool.ruff]
 line-length = 100
