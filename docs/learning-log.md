@@ -1,0 +1,16 @@
+# Learning log
+
+Write 5–10 lines per phase in your own words: what you built, why, and what surprised you.
+If you can't write it, you don't understand it yet.
+
+## Phase 0 – Foundations and setup
+
+1. What is a token, and why do providers charge and rate-limit by tokens?
+
+2. Why does the project have its own `.venv`, and why did the old one break?
+
+3. What is the difference between `pyproject.toml` and `uv.lock`?
+
+4. How does one script talk to both Gemini and Groq?
+
+5. What surprised me:
