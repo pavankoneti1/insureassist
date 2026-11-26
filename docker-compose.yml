@@ -1,0 +1,59 @@
+# Local development stack.  Start:  docker compose up --build
+# Ports are bound to 127.0.0.1 so other machines on the network cannot reach them.
+name: insureassist
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    # --reload restarts the server when you save a file.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      # Inside the Docker network, services are reached by name, not localhost.
+      DATABASE_URL: postgresql+asyncpg://insure:${POSTGRES_PASSWORD}@postgres:5432/insureassist
+      REDIS_URL: redis://redis:6379/0
+      # File change events do not cross from Windows into containers, so poll instead.
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./app:/code/app:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: insure
+      # ":?" stops Compose with this message if the password is missing.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: insureassist
+    ports:
+      # Laptop 5433 -> container 5432, because 5432 is taken by a local Postgres.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U insure -d insureassist"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports:
+      # Laptop 6380 -> container 6379, because 6379 is taken by a local Redis.
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  # Database files survive "docker compose down".
+  postgres_data:

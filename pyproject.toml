@@ -6,10 +6,13 @@ description = "GenAI chatbot for insurance policy Q&A with citations and claims 
 requires-python = ">=3.12"
 # Only what the current phase needs. More libraries are added when their phase starts.
 dependencies = [
+    "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
     "litellm",
     "pydantic-settings>=2.16.3",
     "python-dotenv",
+    "redis>=8.2.0",
+    "sqlalchemy[asyncio]>=2.1.9",
     "uvicorn[standard]>=0.54.0",
 ]
 

@@ -1,0 +1,8 @@
+# Deny everything, then allow only what the image needs.
+# This keeps .env, .venv, .git and policy PDFs out of the image.
+*
+!pyproject.toml
+!uv.lock
+!app
+**/__pycache__
+**/*.pyc

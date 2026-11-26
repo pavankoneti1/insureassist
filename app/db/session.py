@@ -1,0 +1,33 @@
+"""Async connection to Postgres."""
+from functools import lru_cache
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from app.core.config import get_settings
+
+CONNECT_TIMEOUT_SECONDS = 5
+
+
+@lru_cache
+def get_engine() -> AsyncEngine:
+    """Return the one engine for this process. It holds a pool of reusable connections."""
+    return create_async_engine(
+        get_settings().database_url.get_secret_value(),
+        # Test a pooled connection before using it, so a database restart does not break requests.
+        pool_pre_ping=True,
+        connect_args={"timeout": CONNECT_TIMEOUT_SECONDS},
+    )
+
+
+async def ping_database() -> None:
+    """Run the cheapest possible query. Raises if Postgres cannot be reached."""
+    async with get_engine().connect() as connection:
+        await connection.execute(text("SELECT 1"))
+
+
+async def close_engine() -> None:
+    """Close pooled connections on shutdown, if an engine was ever created."""
+    if get_engine.cache_info().currsize:
+        await get_engine().dispose()
+        get_engine.cache_clear()

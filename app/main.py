@@ -1,8 +1,21 @@
 """FastAPI entry point.  Run:  uvicorn app.main:app --reload"""
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api import health
+from app.core import redis_client
 from app.core.config import get_settings
+from app.db import session
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Close database and Redis connections cleanly when the app stops."""
+    yield
+    await session.close_engine()
+    await redis_client.close_redis()
 
 
 def create_app() -> FastAPI:
@@ -13,7 +26,11 @@ def create_app() -> FastAPI:
     openapi_url = None if settings.environment == "production" else "/openapi.json"
 
     application = FastAPI(
-        title=settings.app_name, docs_url=docs_url, redoc_url=None, openapi_url=openapi_url
+        title=settings.app_name,
+        docs_url=docs_url,
+        redoc_url=None,
+        openapi_url=openapi_url,
+        lifespan=lifespan,
     )
     application.include_router(health.router)
     return application
