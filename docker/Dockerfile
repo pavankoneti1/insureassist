@@ -13,6 +13,7 @@ ENV UV_LINK_MODE=copy \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
+COPY alembic.ini ./
 COPY app ./app
 
 # Run as an ordinary user: a break-in must not get root inside the container.

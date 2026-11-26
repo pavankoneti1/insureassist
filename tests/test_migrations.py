@@ -1,0 +1,57 @@
+"""Tests for migrations, using Alembic's offline mode: it prints SQL and needs no database."""
+import io
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+from app.core.config import get_settings
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings() -> Iterator[None]:
+    """Make sure env.py reads the settings again."""
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def alembic_config(output: io.StringIO) -> Config:
+    """Load the project's Alembic settings and capture the generated SQL."""
+    config = Config(str(PROJECT_ROOT / "alembic.ini"), output_buffer=output)
+    config.set_main_option("script_location", str(PROJECT_ROOT / "app" / "db" / "migrations"))
+    return config
+
+
+def test_there_is_exactly_one_latest_revision() -> None:
+    """Two heads would make "upgrade head" fail."""
+    assert len(ScriptDirectory.from_config(alembic_config(io.StringIO())).get_heads()) == 1
+
+
+def test_upgrade_creates_extension_tables_and_index() -> None:
+    """The first migration produces the expected SQL, extension first."""
+    output = io.StringIO()
+
+    command.upgrade(alembic_config(output), "head", sql=True)
+
+    sql = output.getvalue()
+    assert sql.index("CREATE EXTENSION IF NOT EXISTS vector") < sql.index("CREATE TABLE chunks")
+    assert "CREATE TABLE documents" in sql
+    assert "embedding VECTOR(384) NOT NULL" in sql
+    assert "USING hnsw (embedding vector_cosine_ops)" in sql
+    assert "ON DELETE CASCADE" in sql
+
+
+def test_downgrade_removes_both_tables() -> None:
+    """The migration can be undone."""
+    output = io.StringIO()
+
+    command.downgrade(alembic_config(output), "0001:base", sql=True)
+
+    sql = output.getvalue()
+    assert sql.index("DROP TABLE chunks") < sql.index("DROP TABLE documents")

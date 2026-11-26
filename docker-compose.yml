@@ -2,24 +2,42 @@
 # Ports are bound to 127.0.0.1 so other machines on the network cannot reach them.
 name: insureassist
 
+# Settings shared by the two containers built from the application code.
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  volumes:
+    - ./app:/code/app:ro
+
+# Inside the Docker network, services are reached by name, not localhost.
+x-database-url: &database-url postgresql+asyncpg://insure:${POSTGRES_PASSWORD}@postgres:5432/insureassist
+
 services:
+  # Applies pending database migrations once, then exits. The API starts only if it succeeds.
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
+    <<: *app
     # --reload restarts the server when you save a file.
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
-      # Inside the Docker network, services are reached by name, not localhost.
-      DATABASE_URL: postgresql+asyncpg://insure:${POSTGRES_PASSWORD}@postgres:5432/insureassist
+      DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0
       # File change events do not cross from Windows into containers, so poll instead.
       WATCHFILES_FORCE_POLLING: "true"
     ports:
       - "127.0.0.1:8000:8000"
-    volumes:
-      - ./app:/code/app:ro
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
