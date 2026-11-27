@@ -31,6 +31,7 @@ services:
     environment:
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       # File change events do not cross from Windows into containers, so poll instead.
       WATCHFILES_FORCE_POLLING: "true"
     ports:

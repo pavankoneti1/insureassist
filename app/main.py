@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from app.api import health
 from app.core import redis_client
 from app.core.config import get_settings
+from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db import session
 
 
@@ -21,6 +22,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     """Build the application and attach its routers."""
     settings = get_settings()
+    configure_logging(settings.log_level)
     # The interactive docs describe every endpoint, so they are hidden in production.
     docs_url = None if settings.environment == "production" else "/docs"
     openapi_url = None if settings.environment == "production" else "/openapi.json"
@@ -32,6 +34,7 @@ def create_app() -> FastAPI:
         openapi_url=openapi_url,
         lifespan=lifespan,
     )
+    application.add_middleware(RequestContextMiddleware)
     application.include_router(health.router)
     return application
 

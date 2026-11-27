@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     app_name: str = "InsureAssist"
     environment: Literal["local", "test", "production"] = "local"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     # Defaults point at the Docker ports on the laptop and carry no password.
     # Compose overrides both with the in-network addresses.
