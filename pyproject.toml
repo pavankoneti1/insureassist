@@ -22,6 +22,7 @@ dependencies = [
 # Tools used while developing, not needed when the app runs in production.
 dev = [
     "httpx>=0.28.1",
+    "pre-commit>=4.7.0",
     "pytest",
     "ruff",
 ]
