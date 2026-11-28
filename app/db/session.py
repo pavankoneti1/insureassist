@@ -1,8 +1,9 @@
 """Async connection to Postgres."""
+from collections.abc import AsyncIterator
 from functools import lru_cache
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.core.config import get_settings
 
@@ -18,6 +19,13 @@ def get_engine() -> AsyncEngine:
         pool_pre_ping=True,
         connect_args={"timeout": CONNECT_TIMEOUT_SECONDS},
     )
+
+
+async def get_session() -> AsyncIterator[AsyncSession]:
+    """Give one request its own database session and close it afterwards."""
+    # Objects stay readable after commit; reloading them lazily is not possible in async code.
+    async with AsyncSession(get_engine(), expire_on_commit=False) as database:
+        yield database
 
 
 async def ping_database() -> None:

@@ -1,8 +1,9 @@
 """All application settings, read from environment variables and .env in one place."""
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,10 @@ class Settings(BaseSettings):
     # SecretStr keeps the database password out of logs and error messages.
     database_url: SecretStr = SecretStr("postgresql+asyncpg://insure@localhost:5433/insureassist")
     redis_url: SecretStr = SecretStr("redis://localhost:6380/0")
+
+    # Uploaded PDFs. The API and (from slice 2) the worker share this folder.
+    upload_dir: Path = Path("data/uploads")
+    max_upload_mb: PositiveInt = 10
 
 
 @lru_cache

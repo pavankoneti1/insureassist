@@ -18,6 +18,8 @@ COPY app ./app
 
 # Run as an ordinary user: a break-in must not get root inside the container.
 RUN useradd --system --no-create-home appuser
+# The only folder the app may write to. A new Docker volume copies this ownership.
+RUN mkdir -p data/uploads && chown appuser data/uploads
 USER appuser
 
 EXPOSE 8000
