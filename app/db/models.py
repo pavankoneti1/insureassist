@@ -99,8 +99,10 @@ class Chunk(Base):
     document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
     # Position of the chunk within its document, starting at 0.
     chunk_index: Mapped[int]
-    # Page and heading are what a citation shows to the user.
+    # Pages and heading are what a citation shows to the user.
+    # The first page, and the last page: a clause may continue onto the next one.
     page_number: Mapped[int]
+    page_end: Mapped[int]
     section_heading: Mapped[str | None] = mapped_column(String(500))
     content: Mapped[str] = mapped_column(Text)
     char_start: Mapped[int]

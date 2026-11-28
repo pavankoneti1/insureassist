@@ -9,7 +9,7 @@ from kombu.exceptions import OperationalError
 
 from app.core.logging import JsonFormatter, request_id_var
 from app.db import session
-from app.ingestion import lifecycle, parser, queue, tasks
+from app.ingestion import lifecycle, parser, queue, tasks, tokenizer
 from worker.celery_app import celery_app, use_json_logging
 
 
@@ -98,6 +98,14 @@ def logged(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records]
 
 
+@pytest.fixture(autouse=True)
+def word_counter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count words, so tests do not need the downloaded vocabulary file."""
+    monkeypatch.setattr(
+        tokenizer, "load_token_counter", lambda _path: lambda text: len(text.split())
+    )
+
+
 def test_unclaimed_document_is_not_read(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -131,8 +139,9 @@ def test_parsed_document_records_its_pages(
     assert parse_pdf.call_args.args[0].name == f"{'a' * 64}.pdf"
     assert lifecycle_calls["record_page_count"].await_args.args[1:] == (document_id, 2)
     lifecycle_calls["mark_failed"].assert_not_awaited()
-    summary = caplog.records[-1]
-    assert (summary.pages, summary.empty_pages, summary.characters) == (2, 1, 4)
+    parsed, chunked = caplog.records[-2:]
+    assert (parsed.pages, parsed.empty_pages, parsed.characters) == (2, 1, 4)
+    assert (chunked.chunks, chunked.removed_lines) == (1, 0)
 
 
 def test_unreadable_document_is_marked_failed(

@@ -47,6 +47,19 @@ def test_upgrade_creates_extension_tables_and_index() -> None:
     assert "ON DELETE CASCADE" in sql
 
 
+def test_page_end_is_filled_before_it_becomes_required() -> None:
+    """Existing rows get a value, so the migration also works on a table with data."""
+    output = io.StringIO()
+
+    command.upgrade(alembic_config(output), "0001:0002", sql=True)
+
+    sql = output.getvalue()
+    added = sql.index("ADD COLUMN page_end INTEGER")
+    filled = sql.index("UPDATE chunks SET page_end = page_number")
+    required = sql.index("ALTER COLUMN page_end SET NOT NULL")
+    assert added < filled < required
+
+
 def test_downgrade_removes_both_tables() -> None:
     """The migration can be undone."""
     output = io.StringIO()

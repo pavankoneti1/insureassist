@@ -9,4 +9,6 @@ data/uploads/
 # Insurer PDFs are their copyright and bloat the repo; keep them local.
 data/sample_policies/*.pdf
 data/brochures/
+# Downloaded model files (only the folder at the project root).
+/models/
 *.log

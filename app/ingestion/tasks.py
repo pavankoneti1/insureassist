@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.logging import request_id_var
 from app.db import session
-from app.ingestion import lifecycle, parser, storage
+from app.ingestion import chunker, lifecycle, parser, storage, tokenizer
 from app.ingestion.queue import INGEST_TASK_NAME
 from worker.celery_app import celery_app
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 async def ingest(database: AsyncSession, document_id: uuid.UUID) -> None:
-    """Claim a document and read its pages. Chunking and embedding are added in later slices."""
+    """Claim a document, read it and chunk it. Embedding and saving are added in slice 5."""
     details = {"document_id": str(document_id)}
     file_hash = await lifecycle.claim_document(database, document_id)
     if file_hash is None:
@@ -44,6 +44,14 @@ async def ingest(database: AsyncSession, document_id: uuid.UUID) -> None:
             "empty_pages": sum(not page.text for page in pages),
             "characters": sum(len(page.text) for page in pages),
         },
+    )
+
+    chunks, removed_lines = chunker.chunk_pages(
+        pages, tokenizer.load_token_counter(settings.tokenizer_path)
+    )
+    logger.info(
+        "document chunked",
+        extra=details | {"chunks": len(chunks), "removed_lines": len(removed_lines)},
     )
 
 
