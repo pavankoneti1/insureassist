@@ -1,4 +1,4 @@
-"""Rules for when a document may be sent to, or taken by, a worker."""
+"""A document's status changes: when it may be queued or claimed, and how it ends."""
 import uuid
 from datetime import datetime, timedelta
 
@@ -21,10 +21,11 @@ def needs_job(document: Document, now: datetime) -> bool:
     return is_processing and document.updated_at < now - STALE_AFTER
 
 
-async def claim_document(database: AsyncSession, document_id: uuid.UUID) -> bool:
-    """Mark a document as processing if no other worker holds it. Return True on success.
+async def claim_document(database: AsyncSession, document_id: uuid.UUID) -> str | None:
+    """Mark a document as processing if no other worker holds it.
 
-    The check and the change are one UPDATE, so two workers can never both succeed.
+    Returns the document's file hash on success, otherwise None. The check and the
+    change are one UPDATE, so two workers can never both succeed.
     """
     is_waiting = Document.status.in_(WAITING_STATUSES)
     is_stale = and_(
@@ -35,8 +36,28 @@ async def claim_document(database: AsyncSession, document_id: uuid.UUID) -> bool
         update(Document)
         .where(Document.id == document_id, or_(is_waiting, is_stale))
         .values(status=DocumentStatus.PROCESSING, error_message=None, updated_at=func.now())
-        .returning(Document.id)
+        .returning(Document.file_hash)
     )
-    claimed_id = (await database.execute(statement)).scalar_one_or_none()
+    file_hash = (await database.execute(statement)).scalar_one_or_none()
     await database.commit()
-    return claimed_id is not None
+    return file_hash
+
+
+async def update_document(database: AsyncSession, document_id: uuid.UUID, **values: object) -> None:
+    """Change one document and save."""
+    await database.execute(
+        update(Document)
+        .where(Document.id == document_id)
+        .values(**values, updated_at=func.now())
+    )
+    await database.commit()
+
+
+async def record_page_count(database: AsyncSession, document_id: uuid.UUID, pages: int) -> None:
+    """Save how many pages the PDF has."""
+    await update_document(database, document_id, page_count=pages)
+
+
+async def mark_failed(database: AsyncSession, document_id: uuid.UUID, reason: str) -> None:
+    """End ingestion with a reason the user can read."""
+    await update_document(database, document_id, status=DocumentStatus.FAILED, error_message=reason)

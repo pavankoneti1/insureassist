@@ -1,6 +1,5 @@
 """Tests for publishing jobs, the worker settings and the task. Nothing contacts Redis."""
 import asyncio
-import json
 import logging
 import uuid
 from unittest.mock import AsyncMock, MagicMock
@@ -10,7 +9,7 @@ from kombu.exceptions import OperationalError
 
 from app.core.logging import JsonFormatter, request_id_var
 from app.db import session
-from app.ingestion import lifecycle, queue, tasks
+from app.ingestion import lifecycle, parser, queue, tasks
 from worker.celery_app import celery_app, use_json_logging
 
 
@@ -82,25 +81,84 @@ def test_task_runs_with_the_request_id_and_resets_it(monkeypatch: pytest.MonkeyP
     assert request_id_var.get() is None
 
 
-@pytest.mark.parametrize(
-    ("claimed", "message"), [(True, "document claimed"), (False, "document skipped")]
-)
-def test_process_document_logs_the_claim_result(
+@pytest.fixture
+def lifecycle_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    """Replace every database change with a recorder."""
+    calls = {
+        name: AsyncMock() for name in ("claim_document", "record_page_count", "mark_failed")
+    }
+    calls["claim_document"].return_value = "a" * 64
+    for name, fake in calls.items():
+        monkeypatch.setattr(lifecycle, name, fake)
+    return calls
+
+
+def logged(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The messages logged so far."""
+    return [record.getMessage() for record in caplog.records]
+
+
+def test_unclaimed_document_is_not_read(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    claimed: bool,
-    message: str,
+    lifecycle_calls: dict[str, AsyncMock],
 ) -> None:
-    """The outcome is logged and the engine is closed."""
-    close_engine = AsyncMock()
+    """A duplicate job does nothing."""
+    lifecycle_calls["claim_document"].return_value = None
+    parse_pdf = MagicMock()
+    monkeypatch.setattr(parser, "parse_pdf", parse_pdf)
+    caplog.set_level(logging.INFO, logger="app.ingestion.tasks")
+
+    asyncio.run(tasks.ingest(AsyncMock(), uuid.uuid4()))
+
+    assert logged(caplog) == ["document skipped"]
+    parse_pdf.assert_not_called()
+
+
+def test_parsed_document_records_its_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    lifecycle_calls: dict[str, AsyncMock],
+) -> None:
+    """The file is found by its hash and the page count is saved."""
+    parse_pdf = MagicMock(return_value=[parser.Page(1, "text"), parser.Page(2, "")])
+    monkeypatch.setattr(parser, "parse_pdf", parse_pdf)
+    caplog.set_level(logging.INFO, logger="app.ingestion.tasks")
+    document_id = uuid.uuid4()
+
+    asyncio.run(tasks.ingest(AsyncMock(), document_id))
+
+    assert parse_pdf.call_args.args[0].name == f"{'a' * 64}.pdf"
+    assert lifecycle_calls["record_page_count"].await_args.args[1:] == (document_id, 2)
+    lifecycle_calls["mark_failed"].assert_not_awaited()
+    summary = caplog.records[-1]
+    assert (summary.pages, summary.empty_pages, summary.characters) == (2, 1, 4)
+
+
+def test_unreadable_document_is_marked_failed(
+    monkeypatch: pytest.MonkeyPatch, lifecycle_calls: dict[str, AsyncMock]
+) -> None:
+    """The reason is stored and no error escapes, so the job is not retried."""
+    monkeypatch.setattr(
+        parser, "parse_pdf", MagicMock(side_effect=parser.UnreadablePdfError("No text found."))
+    )
+
+    asyncio.run(tasks.ingest(AsyncMock(), uuid.uuid4()))
+
+    assert lifecycle_calls["mark_failed"].await_args.args[2] == "No text found."
+    lifecycle_calls["record_page_count"].assert_not_awaited()
+
+
+def test_process_document_closes_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Connections are released after the work."""
+    close_engine, ingest = AsyncMock(), AsyncMock()
     monkeypatch.setattr(session, "get_engine", MagicMock())
     monkeypatch.setattr(session, "close_engine", close_engine)
-    monkeypatch.setattr(lifecycle, "claim_document", AsyncMock(return_value=claimed))
-    caplog.set_level(logging.INFO, logger="app.ingestion.tasks")
+    monkeypatch.setattr(tasks, "ingest", ingest)
 
     asyncio.run(tasks.process_document(uuid.uuid4()))
 
-    assert message in json.dumps([record.getMessage() for record in caplog.records])
+    ingest.assert_awaited_once()
     close_engine.assert_awaited_once()
 
 

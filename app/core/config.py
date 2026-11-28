@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     # Uploaded PDFs. The API and (from slice 2) the worker share this folder.
     upload_dir: Path = Path("data/uploads")
     max_upload_mb: PositiveInt = 10
+    max_pdf_pages: PositiveInt = 200
 
 
 @lru_cache

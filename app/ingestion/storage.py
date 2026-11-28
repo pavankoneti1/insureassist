@@ -37,6 +37,11 @@ def clean_filename(filename: str | None) -> str:
     return name[:MAX_FILENAME_LENGTH] or DEFAULT_FILENAME
 
 
+def pdf_path(upload_dir: Path, file_hash: str) -> Path:
+    """Return where the PDF with this content is stored."""
+    return upload_dir / f"{file_hash}.pdf"
+
+
 def save_pdf(source: BinaryIO, upload_dir: Path, max_bytes: int) -> StoredFile:
     """Check and save a PDF, naming it after the SHA-256 of its contents.
 
@@ -61,7 +66,7 @@ def save_pdf(source: BinaryIO, upload_dir: Path, max_bytes: int) -> StoredFile:
                 target.write(block)
         if size == 0:
             raise InvalidPdfError("The file is empty.")
-        final_path = upload_dir / f"{digest.hexdigest()}.pdf"
+        final_path = pdf_path(upload_dir, digest.hexdigest())
         temporary_path.replace(final_path)
     finally:
         temporary_path.unlink(missing_ok=True)
