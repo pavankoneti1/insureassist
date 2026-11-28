@@ -2,13 +2,17 @@
 # Ports are bound to 127.0.0.1 so other machines on the network cannot reach them.
 name: insureassist
 
-# Settings shared by the two containers built from the application code.
+# The code is mounted read-only, so edits are visible without rebuilding.
+x-code: &code
+  - ./app:/code/app:ro
+  - ./worker:/code/worker:ro
+
+# Settings shared by the containers built from the application code.
 x-app: &app
   build:
     context: .
     dockerfile: docker/Dockerfile
-  volumes:
-    - ./app:/code/app:ro
+  volumes: *code
 
 # Inside the Docker network, services are reached by name, not localhost.
 x-database-url: &database-url postgresql+asyncpg://insure:${POSTGRES_PASSWORD}@postgres:5432/insureassist
@@ -38,13 +42,33 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./app:/code/app:ro
-      # Uploaded PDFs; the worker will mount the same volume.
+      - ./worker:/code/worker:ro
+      # Uploaded PDFs, shared with the worker.
       - uploads:/code/data/uploads
     depends_on:
       migrate:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Runs background jobs. It does not reload on save: restart it after changing code.
+  worker:
+    <<: *app
+    command: celery -A worker.celery_app worker --concurrency 2
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./app:/code/app:ro
+      - ./worker:/code/worker:ro
+      # Read-only: the worker never needs to change an uploaded file.
+      - uploads:/code/data/uploads:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
 

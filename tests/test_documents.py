@@ -1,7 +1,7 @@
 """Tests for the document endpoints. The database is faked."""
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,11 +10,21 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings, get_settings
+from app.core.logging import REQUEST_ID_HEADER
 from app.db import session
 from app.db.models import Document, DocumentStatus
+from app.ingestion import queue
 from app.main import create_app
 
 PDF = b"%PDF-1.7\nsample policy"
+
+
+@pytest.fixture(autouse=True)
+def enqueue(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Record queued jobs instead of contacting Redis."""
+    fake = MagicMock()
+    monkeypatch.setattr(queue, "enqueue_ingestion", fake)
+    return fake
 
 
 def existing_document(**changes: object) -> Document:
@@ -113,6 +123,67 @@ def test_other_integrity_errors_are_not_hidden(tmp_path: Path) -> None:
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Internal server error"
+
+
+def test_new_document_is_queued_with_the_request_id(tmp_path: Path, enqueue: MagicMock) -> None:
+    """The job carries the document ID and the upload's request ID."""
+    database = fake_database(found=[None])
+
+    response = upload(client_for(database, tmp_path))
+
+    document_id, request_id = enqueue.call_args.args
+    assert str(document_id) == response.json()["document_id"]
+    assert request_id == response.headers[REQUEST_ID_HEADER]
+
+
+@pytest.mark.parametrize(
+    ("document_status", "unchanged_for", "should_queue"),
+    [
+        (DocumentStatus.QUEUED, timedelta(0), True),
+        (DocumentStatus.FAILED, timedelta(0), True),
+        (DocumentStatus.PROCESSING, timedelta(minutes=1), False),
+        (DocumentStatus.PROCESSING, timedelta(hours=1), True),
+        (DocumentStatus.READY, timedelta(hours=1), False),
+    ],
+)
+def test_reupload_queues_only_unfinished_documents(
+    tmp_path: Path,
+    enqueue: MagicMock,
+    document_status: DocumentStatus,
+    unchanged_for: timedelta,
+    should_queue: bool,
+) -> None:
+    """Uploading again retries lost work without duplicating live or finished work."""
+    original = existing_document(
+        status=document_status, updated_at=datetime.now(UTC) - unchanged_for
+    )
+
+    response = upload(client_for(fake_database(found=[original]), tmp_path))
+
+    assert response.status_code == 200
+    assert enqueue.called is should_queue
+
+
+def test_queue_outage_returns_503_and_keeps_the_document(
+    tmp_path: Path, enqueue: MagicMock
+) -> None:
+    """The row and file stay, so uploading again can retry."""
+    enqueue.side_effect = queue.QueueUnavailableError("down")
+    database = fake_database(found=[None])
+
+    response = upload(client_for(database, tmp_path))
+
+    assert response.status_code == 503
+    assert "Upload it again" in response.json()["detail"]
+    database.commit.assert_awaited_once()
+    assert len(list(tmp_path.glob("*.pdf"))) == 1
+
+
+def test_rejected_upload_queues_nothing(tmp_path: Path, enqueue: MagicMock) -> None:
+    """No job is sent for an invalid file."""
+    upload(client_for(fake_database(found=[]), tmp_path), content=b"plain text")
+
+    enqueue.assert_not_called()
 
 
 def test_non_pdf_is_rejected(tmp_path: Path) -> None:

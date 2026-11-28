@@ -2,8 +2,9 @@
 
 No authentication yet (planned for Phase 6): the API must only be reachable from this machine.
 """
+import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, status
@@ -14,12 +15,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.core.logging import request_id_var
 from app.db.models import Document, DocumentStatus
 from app.db.session import get_session
-from app.ingestion import storage
+from app.ingestion import lifecycle, queue, storage
 
 BYTES_PER_MB = 1024 * 1024
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 Database = Annotated[AsyncSession, Depends(get_session)]
@@ -44,6 +47,41 @@ async def find_by_hash(database: AsyncSession, file_hash: str) -> Document | Non
     return await database.scalar(select(Document).where(Document.file_hash == file_hash))
 
 
+async def register_document(
+    database: AsyncSession, file_hash: str, filename: str
+) -> tuple[Document, bool]:
+    """Return the document for this content and whether it was created now."""
+    existing = await find_by_hash(database, file_hash)
+    if existing is not None:
+        return existing, False
+
+    document = Document(filename=filename, file_hash=file_hash)
+    database.add(document)
+    try:
+        await database.commit()
+    except IntegrityError:
+        # Another request saved the same file between our check and our insert.
+        await database.rollback()
+        existing = await find_by_hash(database, file_hash)
+        if existing is None:
+            raise
+        return existing, False
+    return document, True
+
+
+async def send_to_worker(document_id: uuid.UUID) -> None:
+    """Queue the document, or answer 503 so the user knows to upload it again."""
+    try:
+        # Publishing is blocking network work, so it runs in a thread.
+        await run_in_threadpool(queue.enqueue_ingestion, document_id, request_id_var.get())
+    except queue.QueueUnavailableError as error:
+        logger.warning("could not queue document", extra={"document_id": str(document_id)})
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The file was saved but could not be queued. Upload it again to retry.",
+        ) from error
+
+
 @router.post(
     "",
     status_code=status.HTTP_202_ACCEPTED,
@@ -51,12 +89,16 @@ async def find_by_hash(database: AsyncSession, file_hash: str) -> Document | Non
         200: {"model": DocumentResponse, "description": "This file was already uploaded"},
         413: {"description": "The file is too large"},
         415: {"description": "The file is not a PDF"},
+        503: {"description": "Saved, but the job queue is unreachable"},
     },
 )
 async def upload_document(
     file: UploadFile, response: Response, database: Database, settings: AppSettings
 ) -> DocumentResponse:
-    """Save a PDF and register it as queued. The same content is only registered once."""
+    """Save a PDF, register it and queue it. The same content is only registered once.
+
+    Uploading an unfinished document again re-sends its job.
+    """
     try:
         # Disk work is blocking, so it runs in a thread and other requests keep being served.
         stored = await run_in_threadpool(
@@ -73,24 +115,15 @@ async def upload_document(
     except storage.InvalidPdfError as error:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(error)) from error
 
-    existing = await find_by_hash(database, stored.file_hash)
-    if existing is None:
-        document = Document(
-            filename=storage.clean_filename(file.filename), file_hash=stored.file_hash
-        )
-        database.add(document)
-        try:
-            await database.commit()
-            return DocumentResponse.model_validate(document)
-        except IntegrityError:
-            # Another request saved the same file between our check and our insert.
-            await database.rollback()
-            existing = await find_by_hash(database, stored.file_hash)
-            if existing is None:
-                raise
-
-    response.status_code = status.HTTP_200_OK
-    return DocumentResponse.model_validate(existing)
+    document, created = await register_document(
+        database, stored.file_hash, storage.clean_filename(file.filename)
+    )
+    # The row is committed before the job is sent, so the worker always finds it.
+    if created or lifecycle.needs_job(document, datetime.now(UTC)):
+        await send_to_worker(document.id)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return DocumentResponse.model_validate(document)
 
 
 @router.get("/{document_id}", responses={404: {"description": "No such document"}})

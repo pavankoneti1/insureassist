@@ -5,5 +5,6 @@
 !uv.lock
 !alembic.ini
 !app
+!worker
 **/__pycache__
 **/*.pyc

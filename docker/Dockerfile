@@ -15,6 +15,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY alembic.ini ./
 COPY app ./app
+COPY worker ./worker
 
 # Run as an ordinary user: a break-in must not get root inside the container.
 RUN useradd --system --no-create-home appuser
