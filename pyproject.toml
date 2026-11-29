@@ -10,6 +10,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "celery[redis]>=5.7.0",
     "fastapi>=0.165.0",
+    "huggingface-hub>=2.4.0",
     "litellm",
     "pgvector>=0.5.1",
     "pydantic-settings>=2.16.3",
@@ -17,8 +18,10 @@ dependencies = [
     "python-dotenv",
     "python-multipart>=0.0.34",
     "redis>=8.2.0",
+    "sentence-transformers>=6.3.0",
     "sqlalchemy[asyncio]>=2.1.9",
     "tokenizers>=0.23.3",
+    "torch>=2.15.0",
     "uvicorn[standard]>=0.54.0",
 ]
 
@@ -30,6 +33,15 @@ dev = [
     "pytest",
     "ruff",
 ]
+
+# The default PyTorch download includes gigabytes of GPU libraries; this index is CPU-only.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

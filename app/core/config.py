@@ -28,8 +28,8 @@ class Settings(BaseSettings):
     max_upload_mb: PositiveInt = 10
     max_pdf_pages: PositiveInt = 200
 
-    # Vocabulary of the embedding model, used to measure chunk sizes.
-    tokenizer_path: Path = Path("models/bge-small-en-v1.5/tokenizer.json")
+    # The embedding model and its vocabulary. Fetch with scripts/download_model.py.
+    embedding_model_dir: Path = Path("models/bge-small-en-v1.5")
 
 
 @lru_cache

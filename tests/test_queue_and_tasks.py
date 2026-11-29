@@ -1,16 +1,48 @@
-"""Tests for publishing jobs, the worker settings and the task. Nothing contacts Redis."""
+"""Tests for publishing jobs, the worker settings and the task.
+
+Redis, Postgres and the embedding model are faked.
+"""
 import asyncio
 import logging
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from celery.exceptions import Retry
 from kombu.exceptions import OperationalError
 
 from app.core.logging import JsonFormatter, request_id_var
 from app.db import session
 from app.ingestion import lifecycle, parser, queue, tasks, tokenizer
+from app.rag import embeddings
 from worker.celery_app import celery_app, use_json_logging
+
+
+@pytest.fixture(autouse=True)
+def fake_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Count words as tokens and return tiny vectors, so no model files are needed."""
+    monkeypatch.setattr(
+        tokenizer, "load_token_counter", lambda _path: lambda text: len(text.split())
+    )
+    embed = MagicMock(side_effect=lambda texts, _model_dir: [[0.0]] * len(texts))
+    monkeypatch.setattr(embeddings, "embed_passages", embed)
+    return embed
+
+
+@pytest.fixture
+def lifecycle_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    """Replace every database change with a recorder."""
+    names = ("claim_document", "record_page_count", "mark_failed", "mark_gave_up", "save_chunks")
+    calls = {name: AsyncMock() for name in names}
+    calls["claim_document"].return_value = "a" * 64
+    for name, fake in calls.items():
+        monkeypatch.setattr(lifecycle, name, fake)
+    return calls
+
+
+def run_ingest(document_id: uuid.UUID | None = None) -> None:
+    """Run one ingestion with a fake session."""
+    asyncio.run(tasks.ingest(AsyncMock(), document_id or uuid.uuid4(), "job-1"))
 
 
 def test_job_carries_only_ids(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -64,84 +96,41 @@ def test_worker_logs_in_json() -> None:
     root.setLevel(previous_level)
 
 
-def test_task_runs_with_the_request_id_and_resets_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Logs inside the task carry the upload's request ID."""
-    seen: list[tuple[uuid.UUID, str | None]] = []
-
-    async def fake_process(document_id: uuid.UUID) -> None:
-        """Record what the task passed in."""
-        seen.append((document_id, request_id_var.get()))
-
-    monkeypatch.setattr(tasks, "process_document", fake_process)
-    document_id = uuid.uuid4()
-
-    tasks.ingest_document(str(document_id), request_id="req-9")
-
-    assert seen == [(document_id, "req-9")]
-    assert request_id_var.get() is None
-
-
-@pytest.fixture
-def lifecycle_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
-    """Replace every database change with a recorder."""
-    calls = {
-        name: AsyncMock() for name in ("claim_document", "record_page_count", "mark_failed")
-    }
-    calls["claim_document"].return_value = "a" * 64
-    for name, fake in calls.items():
-        monkeypatch.setattr(lifecycle, name, fake)
-    return calls
-
-
-def logged(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """The messages logged so far."""
-    return [record.getMessage() for record in caplog.records]
-
-
-@pytest.fixture(autouse=True)
-def word_counter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Count words, so tests do not need the downloaded vocabulary file."""
-    monkeypatch.setattr(
-        tokenizer, "load_token_counter", lambda _path: lambda text: len(text.split())
-    )
-
-
 def test_unclaimed_document_is_not_read(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    lifecycle_calls: dict[str, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch, lifecycle_calls: dict[str, AsyncMock]
 ) -> None:
     """A duplicate job does nothing."""
     lifecycle_calls["claim_document"].return_value = None
     parse_pdf = MagicMock()
     monkeypatch.setattr(parser, "parse_pdf", parse_pdf)
-    caplog.set_level(logging.INFO, logger="app.ingestion.tasks")
 
-    asyncio.run(tasks.ingest(AsyncMock(), uuid.uuid4()))
+    run_ingest()
 
-    assert logged(caplog) == ["document skipped"]
     parse_pdf.assert_not_called()
+    lifecycle_calls["save_chunks"].assert_not_awaited()
 
 
-def test_parsed_document_records_its_pages(
+def test_document_is_chunked_embedded_and_saved(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     lifecycle_calls: dict[str, AsyncMock],
+    fake_model: MagicMock,
 ) -> None:
-    """The file is found by its hash and the page count is saved."""
-    parse_pdf = MagicMock(return_value=[parser.Page(1, "text"), parser.Page(2, "")])
+    """The file is found by its hash; each chunk gets a vector and is saved."""
+    parse_pdf = MagicMock(return_value=[parser.Page(1, "SECTION A\ntext"), parser.Page(2, "")])
     monkeypatch.setattr(parser, "parse_pdf", parse_pdf)
     caplog.set_level(logging.INFO, logger="app.ingestion.tasks")
     document_id = uuid.uuid4()
 
-    asyncio.run(tasks.ingest(AsyncMock(), document_id))
+    run_ingest(document_id)
 
+    assert lifecycle_calls["claim_document"].await_args.args[1:] == (document_id, "job-1")
     assert parse_pdf.call_args.args[0].name == f"{'a' * 64}.pdf"
     assert lifecycle_calls["record_page_count"].await_args.args[1:] == (document_id, 2)
-    lifecycle_calls["mark_failed"].assert_not_awaited()
-    parsed, chunked = caplog.records[-2:]
-    assert (parsed.pages, parsed.empty_pages, parsed.characters) == (2, 1, 4)
-    assert (chunked.chunks, chunked.removed_lines) == (1, 0)
+    assert fake_model.call_args.args[0] == ["SECTION A\nSECTION A\ntext"]
+    saved_id, chunks, vectors = lifecycle_calls["save_chunks"].await_args.args[1:]
+    assert (saved_id, len(chunks), vectors) == (document_id, 1, [[0.0]])
+    assert caplog.records[-1].getMessage() == "document ready"
 
 
 def test_unreadable_document_is_marked_failed(
@@ -152,33 +141,111 @@ def test_unreadable_document_is_marked_failed(
         parser, "parse_pdf", MagicMock(side_effect=parser.UnreadablePdfError("No text found."))
     )
 
-    asyncio.run(tasks.ingest(AsyncMock(), uuid.uuid4()))
+    run_ingest()
 
     assert lifecycle_calls["mark_failed"].await_args.args[2] == "No text found."
-    lifecycle_calls["record_page_count"].assert_not_awaited()
+    lifecycle_calls["save_chunks"].assert_not_awaited()
 
 
-def test_process_document_closes_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Connections are released after the work."""
-    close_engine, ingest = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(session, "get_engine", MagicMock())
-    monkeypatch.setattr(session, "close_engine", close_engine)
-    monkeypatch.setattr(tasks, "ingest", ingest)
+def test_document_without_chunks_is_failed_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+    lifecycle_calls: dict[str, AsyncMock],
+    fake_model: MagicMock,
+) -> None:
+    """An empty result must never be marked ready."""
+    monkeypatch.setattr(parser, "parse_pdf", MagicMock(return_value=[parser.Page(1, "")]))
 
-    asyncio.run(tasks.process_document(uuid.uuid4()))
+    run_ingest()
 
-    ingest.assert_awaited_once()
-    close_engine.assert_awaited_once()
+    assert lifecycle_calls["mark_failed"].await_args.args[2] == tasks.NO_TEXT_REASON
+    fake_model.assert_not_called()
+    lifecycle_calls["save_chunks"].assert_not_awaited()
 
 
-def test_engine_is_closed_when_the_claim_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A database error still releases connections, and the error is not hidden."""
+@pytest.mark.parametrize("function", ["process_document", "give_up"])
+def test_engine_is_closed_even_when_the_database_fails(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    """Connections are released and the error is not hidden."""
     close_engine = AsyncMock()
+    failure = AsyncMock(side_effect=OSError("db down"))
     monkeypatch.setattr(session, "get_engine", MagicMock())
     monkeypatch.setattr(session, "close_engine", close_engine)
-    monkeypatch.setattr(lifecycle, "claim_document", AsyncMock(side_effect=OSError("db down")))
+    monkeypatch.setattr(lifecycle, "claim_document", failure)
+    monkeypatch.setattr(lifecycle, "mark_gave_up", failure)
 
     with pytest.raises(OSError):
-        asyncio.run(tasks.process_document(uuid.uuid4()))
+        asyncio.run(getattr(tasks, function)(uuid.uuid4(), "job-1"))
 
     close_engine.assert_awaited_once()
+
+
+def test_task_passes_its_job_and_request_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Logs carry the upload's request ID, and the claim carries the job ID."""
+    seen: list[tuple[uuid.UUID, str, str | None]] = []
+
+    async def fake_process(document_id: uuid.UUID, job_id: str) -> None:
+        """Record what the task passed in."""
+        seen.append((document_id, job_id, request_id_var.get()))
+
+    monkeypatch.setattr(tasks, "process_document", fake_process)
+    document_id = uuid.uuid4()
+
+    tasks.ingest_document.apply(
+        args=[str(document_id)], kwargs={"request_id": "req-9"}, task_id="job-9"
+    )
+
+    assert seen == [(document_id, "job-9", "req-9")]
+    assert request_id_var.get() is None
+
+
+@pytest.mark.parametrize(("attempt", "delay"), [(0, 30), (1, 60), (2, 120)])
+def test_failures_are_retried_with_growing_delays(
+    monkeypatch: pytest.MonkeyPatch, attempt: int, delay: int
+) -> None:
+    """Each retry waits twice as long as the one before."""
+    monkeypatch.setattr(tasks, "process_document", AsyncMock(side_effect=OSError("db down")))
+    give_up = AsyncMock()
+    monkeypatch.setattr(tasks, "give_up", give_up)
+    retry = MagicMock(return_value=Retry())
+    monkeypatch.setattr(tasks.ingest_document, "retry", retry)
+
+    result = tasks.ingest_document.apply(args=[str(uuid.uuid4())], retries=attempt)
+
+    assert isinstance(result.result, Retry)
+    assert retry.call_args.kwargs["countdown"] == delay
+    give_up.assert_not_awaited()
+
+
+def test_last_failure_marks_the_document_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the final retry the task stops and records the failure."""
+    monkeypatch.setattr(tasks, "process_document", AsyncMock(side_effect=OSError("db down")))
+    give_up = AsyncMock()
+    monkeypatch.setattr(tasks, "give_up", give_up)
+    document_id = uuid.uuid4()
+
+    result = tasks.ingest_document.apply(
+        args=[str(document_id)], retries=tasks.MAX_RETRIES, task_id="job-3"
+    )
+
+    assert result.successful()
+    give_up.assert_awaited_once_with(document_id, "job-3")
+
+
+def test_give_up_stores_a_readable_reason(
+    monkeypatch: pytest.MonkeyPatch, lifecycle_calls: dict[str, AsyncMock]
+) -> None:
+    """The user sees a generic message, never internal error text."""
+    monkeypatch.setattr(session, "get_engine", MagicMock())
+    monkeypatch.setattr(session, "close_engine", AsyncMock())
+
+    asyncio.run(tasks.give_up(uuid.uuid4(), "job-1"))
+
+    assert lifecycle_calls["mark_gave_up"].await_args.args[2:] == ("job-1", tasks.GAVE_UP_REASON)
+
+
+def test_all_retries_finish_before_a_document_counts_as_stale() -> None:
+    """A re-upload must not start a second job while retries are still pending."""
+    total_wait = sum(tasks.FIRST_RETRY_DELAY_SECONDS * 2**n for n in range(tasks.MAX_RETRIES))
+
+    assert total_wait < lifecycle.STALE_AFTER.total_seconds()

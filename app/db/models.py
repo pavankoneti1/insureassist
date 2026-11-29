@@ -69,6 +69,8 @@ class Document(Base):
     )
     page_count: Mapped[int | None]
     error_message: Mapped[str | None] = mapped_column(Text)
+    # ID of the job working on the document, so that job's own retries may take it again.
+    claimed_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

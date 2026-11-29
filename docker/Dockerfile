@@ -13,12 +13,10 @@ ENV UV_LINK_MODE=copy \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Vocabulary of the embedding model, pinned to one revision and built into the image,
-# so the worker never needs to download it while running.
-RUN mkdir -p models/bge-small-en-v1.5
-ADD --chmod=644 \
-    https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/tokenizer.json \
-    models/bge-small-en-v1.5/tokenizer.json
+# The embedding model is built into the image, so the worker never downloads it while running.
+COPY scripts/download_model.py ./scripts/
+RUN python scripts/download_model.py models/bge-small-en-v1.5 && chmod -R a+rX models
+ENV HF_HUB_OFFLINE=1
 
 COPY alembic.ini ./
 COPY app ./app

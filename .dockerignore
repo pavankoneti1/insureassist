@@ -4,6 +4,7 @@
 !pyproject.toml
 !uv.lock
 !alembic.ini
+!scripts/download_model.py
 !app
 !worker
 **/__pycache__

@@ -3,32 +3,51 @@ import asyncio
 import logging
 import uuid
 
+from celery import Task
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.logging import request_id_var
 from app.db import session
 from app.ingestion import chunker, lifecycle, parser, storage, tokenizer
 from app.ingestion.queue import INGEST_TASK_NAME
+from app.rag import embeddings
 from worker.celery_app import celery_app
+
+MAX_RETRIES = 3
+# Waits 30, 60 and then 120 seconds, giving a restarting service time to come back.
+FIRST_RETRY_DELAY_SECONDS = 30
+NO_TEXT_REASON = "No searchable text was found in the PDF."
+GAVE_UP_REASON = "Processing failed. Upload the file again to retry."
 
 logger = logging.getLogger(__name__)
 
 
-async def ingest(database: AsyncSession, document_id: uuid.UUID) -> None:
-    """Claim a document, read it and chunk it. Embedding and saving are added in slice 5."""
+def read_chunks(
+    file_hash: str, settings: Settings
+) -> tuple[list[parser.Page], list[chunker.Chunk], set[str]]:
+    """Read the stored PDF and cut it into chunks."""
+    path = storage.pdf_path(settings.upload_dir, file_hash)
+    pages = parser.parse_pdf(path, settings.max_pdf_pages)
+    count_tokens = tokenizer.load_token_counter(settings.embedding_model_dir / "tokenizer.json")
+    chunks, removed_lines = chunker.chunk_pages(pages, count_tokens)
+    return pages, chunks, removed_lines
+
+
+async def ingest(database: AsyncSession, document_id: uuid.UUID, job_id: str) -> None:
+    """Claim a document, then read, chunk, embed and save it."""
     details = {"document_id": str(document_id)}
-    file_hash = await lifecycle.claim_document(database, document_id)
+    file_hash = await lifecycle.claim_document(database, document_id, job_id)
     if file_hash is None:
         logger.info("document skipped", extra=details)
         return
     logger.info("document claimed", extra=details)
 
     settings = get_settings()
-    path = storage.pdf_path(settings.upload_dir, file_hash)
+    # The work below is CPU-heavy and blocking, which is fine here: a worker process
+    # handles one job at a time.
     try:
-        # CPU-heavy and blocking, which is fine here: a worker process handles one job at a time.
-        pages = parser.parse_pdf(path, settings.max_pdf_pages)
+        pages, chunks, removed_lines = read_chunks(file_hash, settings)
     except parser.UnreadablePdfError as error:
         # Retrying cannot fix the file, so the document is failed with the reason.
         await lifecycle.mark_failed(database, document_id, str(error))
@@ -37,39 +56,55 @@ async def ingest(database: AsyncSession, document_id: uuid.UUID) -> None:
 
     await lifecycle.record_page_count(database, document_id, len(pages))
     logger.info(
-        "document parsed",
-        extra=details
-        | {
-            "pages": len(pages),
-            "empty_pages": sum(not page.text for page in pages),
-            "characters": sum(len(page.text) for page in pages),
-        },
-    )
-
-    chunks, removed_lines = chunker.chunk_pages(
-        pages, tokenizer.load_token_counter(settings.tokenizer_path)
-    )
-    logger.info(
         "document chunked",
-        extra=details | {"chunks": len(chunks), "removed_lines": len(removed_lines)},
+        extra=details
+        | {"pages": len(pages), "chunks": len(chunks), "removed_lines": len(removed_lines)},
     )
+    if not chunks:
+        await lifecycle.mark_failed(database, document_id, NO_TEXT_REASON)
+        return
+
+    texts = [embeddings.passage_text(chunk.section_heading, chunk.content) for chunk in chunks]
+    vectors = embeddings.embed_passages(texts, settings.embedding_model_dir)
+    await lifecycle.save_chunks(database, document_id, chunks, vectors)
+    logger.info("document ready", extra=details | {"chunks": len(chunks)})
 
 
-async def process_document(document_id: uuid.UUID) -> None:
+async def process_document(document_id: uuid.UUID, job_id: str) -> None:
     """Run ingestion with its own database connections."""
     try:
         async with AsyncSession(session.get_engine()) as database:
-            await ingest(database, document_id)
+            await ingest(database, document_id, job_id)
     finally:
         # Each task runs in a new event loop, and database connections cannot move between loops.
         await session.close_engine()
 
 
-@celery_app.task(name=INGEST_TASK_NAME)
-def ingest_document(document_id: str, request_id: str | None = None) -> None:
-    """Celery entry point: run the async work and tag its logs with the upload's request ID."""
-    token = request_id_var.set(request_id)
+async def give_up(document_id: uuid.UUID, job_id: str) -> None:
+    """Record that every attempt failed."""
     try:
-        asyncio.run(process_document(uuid.UUID(document_id)))
+        async with AsyncSession(session.get_engine()) as database:
+            await lifecycle.mark_gave_up(database, document_id, job_id, GAVE_UP_REASON)
+    finally:
+        await session.close_engine()
+
+
+@celery_app.task(name=INGEST_TASK_NAME, bind=True, max_retries=MAX_RETRIES)
+def ingest_document(task: Task, document_id: str, request_id: str | None = None) -> None:
+    """Celery entry point. Temporary failures are retried, waiting longer each time."""
+    token = request_id_var.set(request_id)
+    document_uuid, job_id = uuid.UUID(document_id), task.request.id
+    try:
+        asyncio.run(process_document(document_uuid, job_id))
+    except Exception as error:
+        # Unreadable files are handled above, so anything arriving here may be temporary.
+        details = {"document_id": document_id, "error": type(error).__name__}
+        if task.request.retries >= MAX_RETRIES:
+            logger.exception("ingestion gave up", extra=details)
+            asyncio.run(give_up(document_uuid, job_id))
+            return
+        delay = FIRST_RETRY_DELAY_SECONDS * 2**task.request.retries
+        logger.warning("ingestion will retry", extra=details | {"retry_in_seconds": delay})
+        raise task.retry(exc=error, countdown=delay) from error
     finally:
         request_id_var.reset(token)

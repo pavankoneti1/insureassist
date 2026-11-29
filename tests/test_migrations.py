@@ -60,6 +60,15 @@ def test_page_end_is_filled_before_it_becomes_required() -> None:
     assert added < filled < required
 
 
+def test_claimed_by_is_an_optional_column() -> None:
+    """Existing documents need no value."""
+    output = io.StringIO()
+
+    command.upgrade(alembic_config(output), "0002:0003", sql=True)
+
+    assert "ADD COLUMN claimed_by VARCHAR(64);" in output.getvalue()
+
+
 def test_downgrade_removes_both_tables() -> None:
     """The migration can be undone."""
     output = io.StringIO()
