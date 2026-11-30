@@ -9,6 +9,8 @@ if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
 BATCH_SIZE = 32
+# bge models expect this prefix on search questions, but not on the stored passages.
+QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 # With the 400-token chunk, a short heading still fits within the model's 512 tokens.
 MAX_HEADING_CHARACTERS = 200
 
@@ -42,3 +44,8 @@ def embed_passages(texts: list[str], model_dir: Path) -> list[list[float]]:
             f"the database expects {EMBEDDING_DIMENSIONS}."
         )
     return vectors.tolist()
+
+
+def embed_query(question: str, model_dir: Path) -> list[float]:
+    """Return the vector used to search for passages that answer the question."""
+    return embed_passages([QUERY_INSTRUCTION + question], model_dir)[0]
