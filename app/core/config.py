@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import PositiveInt, SecretStr
+from pydantic import PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,7 +11,10 @@ class Settings(BaseSettings):
     """Typed settings. A wrong value stops the app at startup, not in the middle of a request."""
 
     # extra="ignore": .env also holds values that this class does not declare.
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # env_ignore_empty: a line such as "PRIMARY_MODEL=" keeps the default.
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_ignore_empty=True
+    )
 
     app_name: str = "InsureAssist"
     environment: Literal["local", "test", "production"] = "local"
@@ -30,6 +33,13 @@ class Settings(BaseSettings):
 
     # The embedding model and its vocabulary. Fetch with scripts/download_model.py.
     embedding_model_dir: Path = Path("models/bge-small-en-v1.5")
+
+    # Language models, tried in this order. A model whose key is missing is skipped.
+    primary_model: str = "gemini/gemini-3.5-flash-lite"
+    fallback_model: str = "groq/openai/gpt-oss-120b"
+    gemini_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+    llm_timeout_seconds: PositiveFloat = 30
 
 
 @lru_cache
