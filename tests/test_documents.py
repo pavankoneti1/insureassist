@@ -233,6 +233,38 @@ def test_unknown_or_malformed_id(tmp_path: Path, document_id: str, expected: int
     assert client.get(f"/documents/{document_id}").status_code == expected
 
 
+def listing_database(documents: list[Document]) -> MagicMock:
+    """A session whose list query returns the documents."""
+    database = MagicMock()
+    result = MagicMock()
+    result.all.return_value = documents
+    database.scalars = AsyncMock(return_value=result)
+    return database
+
+
+def test_documents_are_listed_newest_first_and_paginated(tmp_path: Path) -> None:
+    """The query is ordered and bounded."""
+    document = existing_document()
+    database = listing_database([document])
+
+    response = client_for(database, tmp_path).get("/documents?limit=5&offset=10")
+
+    assert response.status_code == 200
+    assert response.json()[0]["document_id"] == str(document.id)
+    assert "file_hash" not in response.json()[0]
+    compiled = database.scalars.await_args.args[0].compile()
+    assert "ORDER BY documents.created_at DESC" in str(compiled)
+    assert {5, 10} <= set(compiled.params.values())
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
+def test_unreasonable_pages_are_rejected(tmp_path: Path, query: str) -> None:
+    """The page size has a maximum."""
+    client = client_for(listing_database([]), tmp_path)
+
+    assert client.get(f"/documents?{query}").status_code == 422
+
+
 def test_get_session_yields_a_session_bound_to_the_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

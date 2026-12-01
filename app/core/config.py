@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     llm_timeout_seconds: PositiveFloat = 30
 
+    # Where the chat screen finds the API.
+    api_url: str = "http://localhost:8000"
+
 
 @lru_cache
 def get_settings() -> Settings:

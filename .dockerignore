@@ -7,5 +7,6 @@
 !scripts/download_model.py
 !app
 !worker
+!ui
 **/__pycache__
 **/*.pyc

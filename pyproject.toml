@@ -28,11 +28,19 @@ dependencies = [
 [dependency-groups]
 # Tools used while developing, not needed when the app runs in production.
 dev = [
-    "httpx>=0.28.1",
     "pre-commit>=4.7.0",
     "pytest",
     "ruff",
 ]
+ui = [
+    "httpx>=0.28.1",
+    "pydantic-settings>=2.16.3",
+    "streamlit>=1.67.0",
+]
+
+[tool.uv]
+# Both groups are installed on the laptop and in CI. Each Docker image picks only what it needs.
+default-groups = ["dev", "ui"]
 
 # The default PyTorch download includes gigabytes of GPU libraries; this index is CPU-only.
 [[tool.uv.index]]

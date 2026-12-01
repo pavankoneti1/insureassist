@@ -1,0 +1,160 @@
+"""InsureAssist chat screen.  Run:  docker compose up ui"""
+import httpx
+import streamlit as st
+
+from app.core.config import get_settings
+from ui import api_client
+from ui.formatting import escape_markdown, source_title, status_label
+
+MAX_QUESTION_CHARACTERS = 1000
+INCOMPLETE_NOTE = "This answer is incomplete. Do not rely on it."
+
+
+@st.cache_resource
+def get_client() -> httpx.Client:
+    """One HTTP client, reused across screen refreshes."""
+    return api_client.create_client(get_settings().api_url)
+
+
+def show_upload(client: httpx.Client) -> None:
+    """Let the user add a policy PDF."""
+    uploaded = st.file_uploader("Add a policy (PDF, up to 10 MB)", type="pdf")
+    # Not "Upload": the file box above already has a button with that name.
+    if st.button("Add policy", disabled=uploaded is None, width="stretch"):
+        try:
+            with st.spinner("Uploading..."):
+                document, is_new = api_client.upload_document(
+                    client, uploaded.name, uploaded.getvalue()
+                )
+        except api_client.ApiError as error:
+            st.error(escape_markdown(str(error)))
+            return
+        note = "Uploaded. It is being processed." if is_new else "This file was already uploaded."
+        st.success(f"{note} Status: {status_label(document['status'])}")
+
+
+def show_documents(documents: list[dict]) -> None:
+    """List every policy with its status."""
+    for document in documents:
+        st.markdown(
+            f"{status_label(document['status'])} · {escape_markdown(document['filename'])}"
+        )
+        if document["error_message"]:
+            st.caption(escape_markdown(document["error_message"]))
+
+
+def choose_document(documents: list[dict]) -> dict | None:
+    """Pick which ready policy to ask about."""
+    ready = {d["document_id"]: d for d in documents if d["status"] == "ready"}
+    if not ready:
+        return None
+    chosen = st.selectbox(
+        "Ask about", options=list(ready), format_func=lambda key: ready[key]["filename"]
+    )
+    return ready[chosen]
+
+
+def show_message(message: dict) -> None:
+    """Draw one chat message with its sources and notices."""
+    with st.chat_message(message["role"]):
+        if message["text"]:
+            st.markdown(escape_markdown(message["text"]))
+        for citation in message.get("citations", []):
+            with st.expander(escape_markdown(source_title(citation))):
+                if citation["section_heading"]:
+                    st.caption(escape_markdown(citation["section_heading"]))
+                st.text(citation["content"])
+        if message.get("warning"):
+            st.warning(message["warning"])
+        if message.get("error"):
+            st.error(escape_markdown(message["error"]))
+
+
+def receive_answer(
+    client: httpx.Client, document_id: str, question: str, placeholder: object
+) -> dict:
+    """Stream one answer into the placeholder and return the finished message."""
+    answer = {"role": "assistant", "text": ""}
+    try:
+        for name, data in api_client.stream_chat(
+            client, document_id, question, st.session_state.sessions.get(document_id)
+        ):
+            if name == "session":
+                st.session_state.sessions[document_id] = data["session_id"]
+            elif name == "token":
+                answer["text"] += data["text"]
+                placeholder.markdown(escape_markdown(answer["text"]))
+            elif name == "sources":
+                answer["citations"] = data["citations"]
+                answer["warning"] = data["warning"]
+            elif name == "error":
+                note = f" {INCOMPLETE_NOTE}" if data["incomplete"] else ""
+                answer["error"] = f"{data['message']}{note} (Reference: {data['request_id']})"
+    except api_client.ApiError as error:
+        note = f" {INCOMPLETE_NOTE}" if answer["text"] else ""
+        answer["error"] = f"{error}{note}"
+    return answer
+
+
+def show_chat(client: httpx.Client, document: dict) -> None:
+    """The conversation about one policy."""
+    document_id = document["document_id"]
+    messages = st.session_state.chats.setdefault(document_id, [])
+    if messages and st.button("New conversation"):
+        messages.clear()
+        st.session_state.sessions.pop(document_id, None)
+    hint = st.empty()
+    if not messages:
+        hint.info("Ask a question, for example: What is the waiting period for existing diseases?")
+    for message in messages:
+        show_message(message)
+
+    if question := st.chat_input("Ask about this policy", max_chars=MAX_QUESTION_CHARACTERS):
+        hint.empty()
+        messages.append({"role": "user", "text": question})
+        show_message(messages[-1])
+        with st.chat_message("assistant"):
+            placeholder = st.empty()
+            placeholder.markdown("Searching the policy…")
+            messages.append(receive_answer(client, document_id, question, placeholder))
+        # Redraw so the finished answer appears with its sources.
+        st.rerun()
+
+
+def main() -> None:
+    """Draw the whole screen."""
+    st.set_page_config(page_title="InsureAssist", page_icon="🛡️")
+    st.session_state.setdefault("chats", {})
+    st.session_state.setdefault("sessions", {})
+    client = get_client()
+
+    st.title("InsureAssist")
+    st.caption(
+        "Answers are generated from the policy you choose. Check the cited pages, and do not "
+        "type personal details."
+    )
+    with st.sidebar:
+        st.header("Policies")
+        show_upload(client)
+        st.button("Refresh status", width="stretch")
+
+    try:
+        documents = api_client.list_documents(client)
+    except api_client.ApiError as error:
+        st.error(escape_markdown(str(error)))
+        return
+
+    with st.sidebar:
+        show_documents(documents)
+    document = choose_document(documents)
+    if document is None:
+        st.info(
+            "No policy is ready yet. Upload a PDF from the sidebar (the » button on phones), "
+            "then press Refresh status."
+        )
+        return
+    show_chat(client, document)
+
+
+if __name__ == "__main__":
+    main()

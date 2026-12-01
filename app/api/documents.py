@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -21,6 +21,8 @@ from app.db.session import get_session
 from app.ingestion import lifecycle, queue, storage
 
 BYTES_PER_MB = 1024 * 1024
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -124,6 +126,24 @@ async def upload_document(
     if not created:
         response.status_code = status.HTTP_200_OK
     return DocumentResponse.model_validate(document)
+
+
+@router.get("")
+async def list_documents(
+    database: Database,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[DocumentResponse]:
+    """Return uploaded documents, newest first."""
+    statement = (
+        select(Document)
+        # The ID breaks ties, so pages never overlap.
+        .order_by(Document.created_at.desc(), Document.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    documents = (await database.scalars(statement)).all()
+    return [DocumentResponse.model_validate(document) for document in documents]
 
 
 @router.get("/{document_id}", responses={404: {"description": "No such document"}})

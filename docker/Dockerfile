@@ -11,7 +11,7 @@ ENV UV_LINK_MODE=copy \
 # Dependencies are installed before the code is copied, so Docker can reuse this
 # slow layer when only the code changes.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-default-groups --no-install-project
 
 # The embedding model is built into the image, so the worker never downloads it while running.
 COPY scripts/download_model.py ./scripts/

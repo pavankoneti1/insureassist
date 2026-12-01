@@ -79,6 +79,21 @@ services:
       redis:
         condition: service_healthy
 
+  # The chat screen. It reaches the API only, with no keys or database access.
+  ui:
+    build:
+      context: .
+      dockerfile: docker/ui.Dockerfile
+    environment:
+      API_URL: http://api:8000
+    ports:
+      # Set UI_PORT in .env if another program already uses 8501.
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
+    volumes:
+      - ./ui:/code/ui:ro
+    depends_on:
+      - api
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
