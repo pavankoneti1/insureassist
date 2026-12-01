@@ -9,6 +9,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from app.core.config import get_settings
+from app.db.models import SEARCH_VECTOR_SQL
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,6 +68,20 @@ def test_claimed_by_is_an_optional_column() -> None:
     command.upgrade(alembic_config(output), "0002:0003", sql=True)
 
     assert "ADD COLUMN claimed_by VARCHAR(64);" in output.getvalue()
+
+
+def test_search_column_is_generated_and_indexed() -> None:
+    """Postgres maintains the column, with the same expression as the model."""
+    output = io.StringIO()
+
+    command.upgrade(alembic_config(output), "0003:0004", sql=True)
+
+    sql = output.getvalue()
+    assert "search_vector TSVECTOR GENERATED ALWAYS AS" in sql
+    assert "STORED" in sql
+    assert "USING gin (search_vector)" in sql
+    migration = ScriptDirectory.from_config(alembic_config(io.StringIO())).get_revision("0004")
+    assert migration.module.SEARCH_VECTOR_SQL == SEARCH_VECTOR_SQL
 
 
 def test_downgrade_removes_both_tables() -> None:

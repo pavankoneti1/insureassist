@@ -1,18 +1,32 @@
-"""Find the chunks of one policy that are closest in meaning to a question."""
-import asyncio
-import uuid
-from dataclasses import dataclass
-from pathlib import Path
+"""Find the chunks of one policy that best answer a question.
 
-from sqlalchemy import select, text
+Vector search matches meaning and keyword search matches exact words. Their results are
+merged by rank, and a reranker picks the best ones.
+"""
+import asyncio
+import logging
+import re
+import uuid
+from dataclasses import dataclass, replace
+
+from sqlalchemy import Select, Text, cast, func, literal, select, text
+from sqlalchemy.dialects.postgresql import REGCONFIG, TSQUERY
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.db.models import Chunk, Document, DocumentStatus
-from app.rag import embeddings
+from app.rag import embeddings, reranker
 
 DEFAULT_TOP_K = 5
 MAX_TOP_K = 20
 MAX_QUESTION_CHARACTERS = 1000
+# How many results each search contributes, and how many the reranker reads.
+CANDIDATES = 20
+# The customary constant of reciprocal rank fusion. Larger values flatten rank differences.
+RRF_K = 60
+SPACED_CODE = re.compile(r"\b(excl)\s+(\d)", re.IGNORECASE)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -26,20 +40,15 @@ class RetrievedChunk:
     page_end: int
     section_heading: str | None
     content: str
-    # Cosine similarity: higher is closer. Only meaningful compared with other results.
+    # Higher is better. The scale depends on the last search step, so compare only
+    # scores from the same search.
     score: float
 
 
-async def search_by_vector(
-    database: AsyncSession, document_id: uuid.UUID, query_vector: list[float], top_k: int
-) -> list[RetrievedChunk]:
-    """Return the nearest chunks of a ready document, best first."""
-    # The HNSW index finds candidates before the document filter is applied. Without this
-    # setting, a search within one document could return fewer than top_k results.
-    await database.execute(text("SET LOCAL hnsw.iterative_scan = 'strict_order'"))
-    distance = Chunk.embedding.cosine_distance(query_vector).label("distance")
-    statement = (
-        # Only the columns needed: the stored vectors are large and not used afterwards.
+def select_chunks(document_id: uuid.UUID, ranking: object) -> Select:
+    """Select the citation columns of one ready document, plus a ranking value."""
+    # Only the columns needed: the stored vectors are large and not used afterwards.
+    return (
         select(
             Chunk.document_id,
             Document.filename,
@@ -48,27 +57,101 @@ async def search_by_vector(
             Chunk.page_end,
             Chunk.section_heading,
             Chunk.content,
-            distance,
+            ranking,
         )
         .join(Document, Document.id == Chunk.document_id)
         .where(Chunk.document_id == document_id, Document.status == DocumentStatus.READY)
-        .order_by(distance)
-        .limit(top_k)
+    )
+
+
+def to_chunk(row: object, score: float) -> RetrievedChunk:
+    """Convert a database row into a search result."""
+    return RetrievedChunk(
+        document_id=row.document_id,
+        filename=row.filename,
+        chunk_index=row.chunk_index,
+        page_start=row.page_number,
+        page_end=row.page_end,
+        section_heading=row.section_heading,
+        content=row.content,
+        score=score,
+    )
+
+
+async def search_by_vector(
+    database: AsyncSession, document_id: uuid.UUID, query_vector: list[float], limit: int
+) -> list[RetrievedChunk]:
+    """Return the chunks closest in meaning, best first."""
+    # The HNSW index finds candidates before the document filter is applied. Without this
+    # setting, a search within one document could return fewer results than asked for.
+    await database.execute(text("SET LOCAL hnsw.iterative_scan = 'strict_order'"))
+    distance = Chunk.embedding.cosine_distance(query_vector).label("distance")
+    statement = select_chunks(document_id, distance).order_by(distance).limit(limit)
+    rows = (await database.execute(statement)).all()
+    return [to_chunk(row, 1 - row.distance) for row in rows]
+
+
+async def search_by_keywords(
+    database: AsyncSession, document_id: uuid.UUID, question: str, limit: int
+) -> list[RetrievedChunk]:
+    """Return chunks containing words from the question, best first."""
+    words = func.plainto_tsquery(
+        literal("english", REGCONFIG), SPACED_CODE.sub(r"\1\2", question)
+    )
+    # Postgres would require every word. A chunk with any of them is a candidate, so the
+    # "and" operators are turned into "or". The input is Postgres's own cleaned output.
+    any_word = cast(func.replace(cast(words, Text), "&", "|"), TSQUERY)
+    rank = func.ts_rank_cd(Chunk.search_vector, any_word).label("rank")
+    statement = (
+        select_chunks(document_id, rank)
+        .where(Chunk.search_vector.bool_op("@@")(any_word))
+        .order_by(rank.desc(), Chunk.chunk_index)
+        .limit(limit)
     )
     rows = (await database.execute(statement)).all()
-    return [
-        RetrievedChunk(
-            document_id=row.document_id,
-            filename=row.filename,
-            chunk_index=row.chunk_index,
-            page_start=row.page_number,
-            page_end=row.page_end,
-            section_heading=row.section_heading,
-            content=row.content,
-            score=1 - row.distance,
-        )
-        for row in rows
+    return [to_chunk(row, row.rank) for row in rows]
+
+
+def fuse_rankings(
+    rankings: list[list[RetrievedChunk]], limit: int, k: int = RRF_K
+) -> list[RetrievedChunk]:
+    """Merge result lists by rank: each list gives a chunk 1 / (k + position) points.
+
+    Scores from different searches are on different scales, so only positions are used.
+    """
+    points: dict[int, float] = {}
+    chunks: dict[int, RetrievedChunk] = {}
+    for ranking in rankings:
+        for position, chunk in enumerate(ranking, start=1):
+            points[chunk.chunk_index] = points.get(chunk.chunk_index, 0) + 1 / (k + position)
+            chunks[chunk.chunk_index] = chunk
+    # Equal points fall back to document order, so results are repeatable.
+    best = sorted(points, key=lambda index: (-points[index], index))[:limit]
+    return [replace(chunks[index], score=points[index]) for index in best]
+
+
+async def rerank(
+    question: str, candidates: list[RetrievedChunk], top_k: int, settings: Settings
+) -> list[RetrievedChunk]:
+    """Return the best candidates according to the reranker.
+
+    If the reranker is switched off or fails, the merged order is kept.
+    """
+    if not settings.rerank_enabled or not candidates:
+        return candidates[:top_k]
+    passages = [
+        embeddings.passage_text(chunk.section_heading, chunk.content) for chunk in candidates
     ]
+    try:
+        scores = await asyncio.to_thread(
+            reranker.score_passages, question, passages, settings.reranker_model_dir
+        )
+    # Search still works without reranking, so any model problem only lowers quality.
+    except Exception as error:
+        logger.warning("reranking skipped", extra={"error": type(error).__name__})
+        return candidates[:top_k]
+    scored = [replace(chunk, score=score) for chunk, score in zip(candidates, scores, strict=True)]
+    return sorted(scored, key=lambda chunk: chunk.score, reverse=True)[:top_k]
 
 
 def clean_question(question: str) -> str:
@@ -83,16 +166,22 @@ async def retrieve(
     database: AsyncSession,
     document_id: uuid.UUID,
     question: str,
-    model_dir: Path,
+    settings: Settings,
     top_k: int = DEFAULT_TOP_K,
 ) -> list[RetrievedChunk]:
-    """Embed the question and search one document with it.
+    """Search one document both ways, merge the results and rerank them.
 
     Raises ValueError for an empty or very long question, or an unreasonable top_k.
     """
     question = clean_question(question)
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}.")
-    # Embedding uses the CPU, so it runs in a thread to keep other requests moving.
-    query_vector = await asyncio.to_thread(embeddings.embed_query, question, model_dir)
-    return await search_by_vector(database, document_id, query_vector, top_k)
+    # Model work uses the CPU, so it runs in a thread to keep other requests moving.
+    query_vector = await asyncio.to_thread(
+        embeddings.embed_query, question, settings.embedding_model_dir
+    )
+    # One session runs one query at a time, so the two searches are sequential.
+    by_meaning = await search_by_vector(database, document_id, query_vector, CANDIDATES)
+    by_words = await search_by_keywords(database, document_id, question, CANDIDATES)
+    merged = fuse_rankings([by_meaning, by_words], CANDIDATES)
+    return await rerank(question, merged, top_k, settings)

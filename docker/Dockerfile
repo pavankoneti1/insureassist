@@ -13,9 +13,9 @@ ENV UV_LINK_MODE=copy \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-default-groups --no-install-project
 
-# The embedding model is built into the image, so the worker never downloads it while running.
+# The search models are built into the image, so nothing is downloaded while running.
 COPY scripts/download_model.py ./scripts/
-RUN python scripts/download_model.py models/bge-small-en-v1.5 && chmod -R a+rX models
+RUN python scripts/download_model.py models && chmod -R a+rX models
 ENV HF_HUB_OFFLINE=1
 
 COPY alembic.ini ./

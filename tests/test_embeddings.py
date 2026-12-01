@@ -9,6 +9,7 @@ import download_model
 import numpy
 import pytest
 
+from app.core.config import Settings
 from app.rag import embeddings
 
 
@@ -90,11 +91,21 @@ def test_download_is_pinned_to_one_revision(monkeypatch: pytest.MonkeyPatch) -> 
     snapshot = MagicMock()
     monkeypatch.setattr(download_model, "snapshot_download", snapshot)
 
-    download_model.download_model(Path("target"))
+    download_model.download_models(Path("target"))
 
-    assert snapshot.call_args.args == (download_model.MODEL_ID,)
-    options = snapshot.call_args.kwargs
-    assert options["revision"] == download_model.MODEL_REVISION
-    assert len(options["revision"]) == 40
-    assert options["local_dir"] == Path("target")
-    assert "model.safetensors" in options["allow_patterns"]
+    assert snapshot.call_count == len(download_model.MODELS)
+    for call, model in zip(snapshot.call_args_list, download_model.MODELS, strict=True):
+        assert call.args == (model.repository,)
+        assert call.kwargs["revision"] == model.revision
+        assert len(model.revision) == 40
+        assert call.kwargs["local_dir"] == Path("target") / model.folder
+        assert "model.safetensors" in call.kwargs["allow_patterns"]
+        assert "onnx/*" in call.kwargs["ignore_patterns"]
+
+
+def test_downloaded_folders_match_the_settings() -> None:
+    """The application looks where the script saves."""
+    settings = Settings(_env_file=None)
+    expected = {download_model.DEFAULT_ROOT / m.folder for m in download_model.MODELS}
+
+    assert {settings.embedding_model_dir, settings.reranker_model_dir} == expected

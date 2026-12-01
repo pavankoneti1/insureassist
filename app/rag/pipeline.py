@@ -106,9 +106,7 @@ async def stream_answer(
     """
     question = retriever.clean_question(question)
     standalone = await rewriter.rewrite_question(question, turns or [], settings)
-    chunks = await retriever.retrieve(
-        database, document_id, standalone, settings.embedding_model_dir
-    )
+    chunks = await retriever.retrieve(database, document_id, standalone, settings)
     # Return the database connection now: the model may take many seconds to reply.
     await database.commit()
 

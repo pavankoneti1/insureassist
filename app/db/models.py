@@ -6,6 +6,7 @@ from enum import StrEnum
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Computed,
     DateTime,
     Enum,
     ForeignKey,
@@ -16,10 +17,19 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # bge-small-en-v1.5 produces vectors of this length. A different model needs a migration.
 EMBEDDING_DIMENSIONS = 384
+
+# What keyword search looks through. "Excl 18" is indexed as "Excl18", because policies
+# write codes both ways. Changing this needs a migration.
+SEARCH_VECTOR_SQL = (
+    "to_tsvector('english', regexp_replace("
+    "coalesce(section_heading, '') || ' ' || content, "
+    "'excl\\s+([0-9])', 'Excl\\1', 'gi'))"
+)
 
 # Predictable constraint names let later migrations refer to them.
 NAMING_CONVENTION = {
@@ -95,6 +105,8 @@ class Chunk(Base):
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
+        # GIN: finds the chunks containing a word without reading every chunk.
+        Index("ix_chunks_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -110,5 +122,9 @@ class Chunk(Base):
     char_start: Mapped[int]
     char_end: Mapped[int]
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    # Filled by Postgres; deferred because the application never needs to load it.
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR, Computed(SEARCH_VECTOR_SQL, persisted=True), deferred=True
+    )
 
     document: Mapped[Document] = relationship(back_populates="chunks")

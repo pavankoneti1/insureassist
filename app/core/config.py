@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     # The embedding model and its vocabulary. Fetch with scripts/download_model.py.
     embedding_model_dir: Path = Path("models/bge-small-en-v1.5")
 
+    # Reorders search results. Can be switched off to compare quality and speed.
+    reranker_model_dir: Path = Path("models/ms-marco-MiniLM-L-6-v2")
+    rerank_enabled: bool = True
+
     # Language models, tried in this order. A model whose key is missing is skipped.
     primary_model: str = "gemini/gemini-3.5-flash-lite"
     fallback_model: str = "groq/openai/gpt-oss-120b"

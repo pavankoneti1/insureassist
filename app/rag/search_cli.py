@@ -48,7 +48,7 @@ async def search(question: str, filename: str | None, top_k: int) -> list[str]:
         async with AsyncSession(session.get_engine()) as database:
             document_id = await find_document(database, filename)
             results = await retriever.retrieve(
-                database, document_id, question, get_settings().embedding_model_dir, top_k
+                database, document_id, question, get_settings(), top_k
             )
         return [format_result(rank, result) for rank, result in enumerate(results, start=1)]
     finally:
