@@ -71,6 +71,14 @@ async def search_by_vector(
     ]
 
 
+def clean_question(question: str) -> str:
+    """Return the trimmed question. Raises ValueError if it is empty or too long."""
+    question = question.strip()
+    if not question or len(question) > MAX_QUESTION_CHARACTERS:
+        raise ValueError(f"The question must have 1 to {MAX_QUESTION_CHARACTERS} characters.")
+    return question
+
+
 async def retrieve(
     database: AsyncSession,
     document_id: uuid.UUID,
@@ -82,9 +90,7 @@ async def retrieve(
 
     Raises ValueError for an empty or very long question, or an unreasonable top_k.
     """
-    question = question.strip()
-    if not question or len(question) > MAX_QUESTION_CHARACTERS:
-        raise ValueError(f"The question must have 1 to {MAX_QUESTION_CHARACTERS} characters.")
+    question = clean_question(question)
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}.")
     # Embedding uses the CPU, so it runs in a thread to keep other requests moving.

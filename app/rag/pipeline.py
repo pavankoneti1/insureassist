@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.llm import gateway
-from app.rag import prompts, retriever
+from app.rag import prompts, retriever, rewriter
+from app.rag.history import Turn
 
 # Matches [1] and [1, 2].
 CITATION = re.compile(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]")
@@ -92,21 +93,28 @@ def check_answer(answer: str, chunks: list[retriever.RetrievedChunk]) -> AnswerC
 
 
 async def stream_answer(
-    database: AsyncSession, document_id: uuid.UUID, question: str, settings: Settings
+    database: AsyncSession,
+    document_id: uuid.UUID,
+    question: str,
+    settings: Settings,
+    turns: list[Turn] | None = None,
 ) -> AsyncIterator[str | AnswerCheck]:
     """Yield the answer text piece by piece, then one AnswerCheck.
 
-    Raises ValueError for a bad question, and the gateway's errors if the model fails.
+    Earlier turns are used to complete follow-up questions. Raises ValueError for a bad
+    question, and the gateway's errors if the model fails.
     """
+    question = retriever.clean_question(question)
+    standalone = await rewriter.rewrite_question(question, turns or [], settings)
     chunks = await retriever.retrieve(
-        database, document_id, question, settings.embedding_model_dir
+        database, document_id, standalone, settings.embedding_model_dir
     )
     # Return the database connection now: the model may take many seconds to reply.
     await database.commit()
 
     pieces: list[str] = []
     if chunks:
-        messages = prompts.build_messages(question.strip(), chunks)
+        messages = prompts.build_messages(standalone, chunks)
         async for text in gateway.stream_reply(messages, settings):
             pieces.append(text)
             yield text
@@ -122,6 +130,7 @@ async def stream_answer(
         extra={
             "document_id": str(document_id),
             "prompt_version": prompts.PROMPT_VERSION,
+            "rewritten": standalone != question,
             "retrieved_chunks": [chunk.chunk_index for chunk in chunks],
             "cited": [citation.number for citation in result.citations],
             "invalid_citations": result.invalid_numbers,

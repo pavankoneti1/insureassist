@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import documents, health
+from app.api import chat, documents, health
 from app.core import redis_client
 from app.core.config import get_settings
 from app.core.logging import RequestContextMiddleware, configure_logging
@@ -37,6 +37,7 @@ def create_app() -> FastAPI:
     application.add_middleware(RequestContextMiddleware)
     application.include_router(health.router)
     application.include_router(documents.router)
+    application.include_router(chat.router)
     return application
 
 
