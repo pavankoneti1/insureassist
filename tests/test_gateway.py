@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.llm import ask_cli, gateway
@@ -234,3 +235,198 @@ def test_ask_command_exits_cleanly_on_failure(
 
     assert stopped.value.code == 1
     assert "try again" in capsys.readouterr().err
+
+
+# --- limits, JSON replies and tool calls (Phase 4) ---
+
+
+class Verdict(BaseModel):
+    """A small schema for the JSON tests."""
+
+    decision: str
+
+
+ONE_TOOL = [{"type": "function"}]
+
+
+def quota_error() -> Exception:
+    """The error a provider raises when its limit is reached."""
+    return gateway.litellm.RateLimitError("limit", llm_provider="test", model="test")
+
+
+def whole(
+    content: str | None = None, tool_calls: list[object] | None = None, finish: str = "stop"
+) -> SimpleNamespace:
+    """A complete, non-streamed reply."""
+    message = SimpleNamespace(content=content, tool_calls=tool_calls)
+    choice = SimpleNamespace(message=message, finish_reason=finish)
+    return SimpleNamespace(choices=[choice], usage=None)
+
+
+def tool_call(name: str, arguments: str | None, call_id: str = "call-1") -> SimpleNamespace:
+    """One tool call as a provider returns it."""
+    return SimpleNamespace(id=call_id, function=SimpleNamespace(name=name, arguments=arguments))
+
+
+def test_every_model_at_its_limit_is_a_quota_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Callers can tell "try again tomorrow" from "something broke"."""
+    fake_provider(monkeypatch, quota_error(), stream(quota_error()))
+
+    with pytest.raises(gateway.LLMQuotaExhaustedError, match="try again"):
+        collect(make_settings())
+
+
+def test_quota_error_is_also_an_unavailable_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Existing handlers of LLMUnavailableError keep working."""
+    fake_provider(monkeypatch, quota_error(), quota_error())
+
+    with pytest.raises(gateway.LLMUnavailableError):
+        collect(make_settings())
+
+
+def test_status_429_counts_as_a_quota_error() -> None:
+    """Some providers report limits only through the status code."""
+    error = RuntimeError("too many")
+    error.status_code = 429  # type: ignore[attr-defined]
+
+    assert gateway.is_quota_error(error)
+    assert not gateway.is_quota_error(RuntimeError("boom"))
+
+
+def test_mixed_failures_are_not_a_quota_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If one model broke for another reason, waiting a day may not help."""
+    fake_provider(monkeypatch, quota_error(), RuntimeError("boom"))
+
+    with pytest.raises(gateway.LLMUnavailableError) as raised:
+        collect(make_settings())
+
+    assert not isinstance(raised.value, gateway.LLMQuotaExhaustedError)
+
+
+def test_no_keys_is_not_a_quota_error() -> None:
+    """Nothing was tried, so no limit was hit."""
+    with pytest.raises(gateway.LLMUnavailableError) as raised:
+        collect(make_settings(gemini_api_key=None, groq_api_key=None))
+
+    assert not isinstance(raised.value, gateway.LLMQuotaExhaustedError)
+
+
+def test_json_reply_asks_for_the_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The text is returned as is, and the schema is sent to the provider."""
+    completion = fake_provider(monkeypatch, whole('{"decision": "covered"}'))
+
+    text = asyncio.run(gateway.complete_json(MESSAGES, make_settings(), Verdict))
+
+    assert text == '{"decision": "covered"}'
+    options = completion.await_args.kwargs
+    assert options["response_format"] is Verdict
+    assert "stream" not in options
+    assert options["model"] == "primary"
+
+
+@pytest.mark.parametrize(
+    "first_reply",
+    [RuntimeError("down"), whole(None), whole("", finish="stop"), whole('{"deci', finish="length")],
+    ids=["call fails", "no text", "empty text", "cut off"],
+)
+def test_json_reply_falls_back_when_unusable(
+    monkeypatch: pytest.MonkeyPatch, first_reply: object
+) -> None:
+    """A cut-off JSON text is never returned: half a JSON is useless."""
+    completion = fake_provider(monkeypatch, first_reply, whole('{"decision": "ok"}'))
+
+    text = asyncio.run(gateway.complete_json(MESSAGES, make_settings(), Verdict))
+
+    assert text == '{"decision": "ok"}'
+    assert completion.await_args.kwargs["model"] == "fallback"
+
+
+def test_json_reply_raises_quota_error_when_limits_are_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The background extractor relies on this to wait instead of failing."""
+    fake_provider(monkeypatch, quota_error(), quota_error())
+
+    with pytest.raises(gateway.LLMQuotaExhaustedError):
+        asyncio.run(gateway.complete_json(MESSAGES, make_settings(), Verdict))
+
+
+def test_tool_calls_are_read_from_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Names, ids and the raw argument text are kept; a missing argument text becomes {}."""
+    calls = [tool_call("search_policy", '{"query": "x"}'), tool_call("list_exclusions", None, "c2")]
+    completion = fake_provider(monkeypatch, whole(tool_calls=calls, finish="tool_calls"))
+    tools = [{"type": "function", "function": {"name": "search_policy"}}]
+
+    turn = asyncio.run(gateway.complete_with_tools(MESSAGES, tools, make_settings()))
+
+    assert [(c.id, c.name, c.arguments) for c in turn.tool_calls] == [
+        ("call-1", "search_policy", '{"query": "x"}'),
+        ("c2", "list_exclusions", "{}"),
+    ]
+    assert turn.content is None
+    assert turn.model == "primary"
+    options = completion.await_args.kwargs
+    assert options["tools"] == tools
+    assert options["tool_choice"] == "auto"
+
+
+def test_turn_becomes_an_assistant_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The conversation can be continued with the model's own tool calls."""
+    fake_provider(monkeypatch, whole(tool_calls=[tool_call("list_exclusions", "{}")]))
+
+    turn = asyncio.run(gateway.complete_with_tools(MESSAGES, ONE_TOOL, make_settings()))
+
+    assert turn.as_message() == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "list_exclusions", "arguments": "{}"},
+            }
+        ],
+    }
+
+
+def test_text_turn_has_no_tool_calls_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain answer is a plain message."""
+    fake_provider(monkeypatch, whole("Final answer"))
+
+    turn = asyncio.run(gateway.complete_with_tools(MESSAGES, ONE_TOOL, make_settings()))
+
+    assert turn.as_message() == {"role": "assistant", "content": "Final answer"}
+
+
+def test_without_tools_the_tool_options_are_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Used for the forced final answer on the last step."""
+    completion = fake_provider(monkeypatch, whole("Done"))
+
+    asyncio.run(gateway.complete_with_tools(MESSAGES, [], make_settings()))
+
+    assert "tools" not in completion.await_args.kwargs
+    assert "tool_choice" not in completion.await_args.kwargs
+
+
+def test_turn_with_nothing_in_it_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither text nor tool calls means the model gave us nothing to work with."""
+    completion = fake_provider(monkeypatch, whole(None, tool_calls=[]), whole("From fallback"))
+
+    turn = asyncio.run(gateway.complete_with_tools(MESSAGES, ONE_TOOL, make_settings()))
+
+    assert turn.content == "From fallback"
+    assert completion.await_args.kwargs["model"] == "fallback"
+
+
+def test_whole_reply_logs_have_counts_but_no_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Prompts and answers stay out of the logs for non-streamed calls too."""
+    caplog.set_level(logging.DEBUG, logger="app.llm.gateway")
+    fake_provider(monkeypatch, RuntimeError("secret provider message"), whole("secret answer"))
+
+    asyncio.run(gateway.complete_with_tools(MESSAGES, [], make_settings()))
+
+    logged = " ".join(str(vars(record)) for record in caplog.records)
+    for secret in ("secret question", "secret answer", "secret provider", "groq-key"):
+        assert secret not in logged

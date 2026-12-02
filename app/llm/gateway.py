@@ -2,10 +2,12 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any, TypeVar
 
 import litellm
+from pydantic import BaseModel
 
 from app.core.config import Settings
 
@@ -25,15 +27,79 @@ litellm_logger.handlers.clear()
 
 logger = logging.getLogger(__name__)
 
-Messages = list[dict[str, str]]
+QUOTA_STATUS_CODE = 429
+
+# Values are not only strings: an assistant message may carry tool calls, and a tool
+# message carries the id of the call it answers.
+Messages = list[dict[str, Any]]
+ToolDefinitions = list[dict[str, Any]]
+Result = TypeVar("Result")
 
 
 class LLMUnavailableError(RuntimeError):
     """No model produced any text."""
 
 
+class LLMQuotaExhaustedError(LLMUnavailableError):
+    """Every model refused because its rate limit or daily quota is used up.
+
+    A subclass of LLMUnavailableError, so existing handlers keep working. Background jobs
+    catch it first: waiting and trying again later can succeed, unlike other failures.
+    """
+
+
 class LLMInterruptedError(RuntimeError):
     """The reply stopped part way. The text received so far is incomplete."""
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One function the model asks us to run."""
+
+    id: str
+    name: str
+    # The raw JSON text. Models sometimes write invalid JSON, so the caller parses it.
+    arguments: str
+
+
+@dataclass(frozen=True)
+class AssistantTurn:
+    """What a model said in one step: text, tool calls, or both."""
+
+    content: str | None
+    tool_calls: list[ToolCall]
+    model: str
+
+    def as_message(self) -> dict[str, Any]:
+        """Return this turn in the message format, to be added to the conversation."""
+        message: dict[str, Any] = {"role": "assistant", "content": self.content}
+        if self.tool_calls:
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in self.tool_calls
+            ]
+        return message
+
+
+def is_quota_error(error: Exception) -> bool:
+    """Tell whether a provider error means "limit reached" and not "something broke"."""
+    return (
+        isinstance(error, litellm.RateLimitError)
+        or getattr(error, "status_code", None) == QUOTA_STATUS_CODE
+    )
+
+
+def unavailable_error(failed_on_quota: list[bool]) -> LLMUnavailableError:
+    """Build the error for "no model answered", given why each tried model failed."""
+    if failed_on_quota and all(failed_on_quota):
+        return LLMQuotaExhaustedError(
+            "The language models' daily limit is reached. Please try again later."
+        )
+    return LLMUnavailableError("No language model could answer. Please try again shortly.")
 
 
 @dataclass(frozen=True)
@@ -90,7 +156,15 @@ async def stream_model(
         if text := chunk.choices[0].delta.content:
             yield text
 
-    # Only counts and timings are logged, never the question or the answer.
+    log_reply_finished(model, started_at, usage, finish_reason)
+    if finish_reason not in COMPLETE_FINISH_REASONS:
+        raise LLMInterruptedError(f"The reply was cut off ({finish_reason}).")
+
+
+def log_reply_finished(
+    model: ModelChoice, started_at: float, usage: object, finish_reason: str | None
+) -> None:
+    """Log how a model call went. Only counts and timings, never the question or answer."""
     logger.info(
         "llm reply finished",
         extra={
@@ -101,16 +175,16 @@ async def stream_model(
             "finish_reason": finish_reason,
         },
     )
-    if finish_reason not in COMPLETE_FINISH_REASONS:
-        raise LLMInterruptedError(f"The reply was cut off ({finish_reason}).")
 
 
 async def stream_reply(messages: Messages, settings: Settings) -> AsyncIterator[str]:
     """Stream a reply, switching to the fallback model if the first one gives nothing.
 
     Once any text has been sent there is no switching: a second model would write a
-    different answer. Raises LLMUnavailableError or LLMInterruptedError.
+    different answer. Raises LLMUnavailableError (LLMQuotaExhaustedError if every model
+    hit its limit) or LLMInterruptedError.
     """
+    failed_on_quota: list[bool] = []
     for model in available_models(settings):
         has_text = False
         try:
@@ -125,8 +199,111 @@ async def stream_reply(messages: Messages, settings: Settings) -> AsyncIterator[
             )
             if has_text:
                 raise LLMInterruptedError("The reply stopped before it was complete.") from error
+            failed_on_quota.append(is_quota_error(error))
         else:
             if has_text:
                 return
             logger.warning("llm reply was empty", extra={"model": model.name})
-    raise LLMUnavailableError("No language model could answer. Please try again shortly.")
+            failed_on_quota.append(False)
+    raise unavailable_error(failed_on_quota)
+
+
+async def first_successful_reply(
+    settings: Settings, attempt: Callable[[ModelChoice], Awaitable[Result | None]]
+) -> Result:
+    """Try each model in order and return the first usable result.
+
+    `attempt` returns None for an unusable (empty or cut-off) reply. Unlike a stream, a
+    whole reply is only returned when complete, so falling back is always safe.
+    """
+    failed_on_quota: list[bool] = []
+    for model in available_models(settings):
+        try:
+            result = await attempt(model)
+        # Providers fail in many ways; each of them should lead to the next model.
+        except Exception as error:
+            logger.warning(
+                "llm call failed", extra={"model": model.name, "error": type(error).__name__}
+            )
+            failed_on_quota.append(is_quota_error(error))
+            continue
+        if result is not None:
+            return result
+        logger.warning("llm reply was unusable", extra={"model": model.name})
+        failed_on_quota.append(False)
+    raise unavailable_error(failed_on_quota)
+
+
+async def request_whole_reply(
+    model: ModelChoice, messages: Messages, timeout: float, **options: Any
+) -> Any:
+    """Call one model without streaming and return its first choice, or None if unusable."""
+    started_at = time.perf_counter()
+    response = await asyncio.wait_for(
+        litellm.acompletion(
+            model=model.name,
+            api_key=model.api_key,
+            messages=messages,
+            temperature=TEMPERATURE,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            timeout=timeout,
+            num_retries=RETRIES_PER_MODEL,
+            drop_params=True,
+            **options,
+        ),
+        timeout,
+    )
+    choice = response.choices[0]
+    log_reply_finished(model, started_at, getattr(response, "usage", None), choice.finish_reason)
+    # A reply cut off by the length limit would be half a JSON text or half a decision.
+    if choice.finish_reason not in (*COMPLETE_FINISH_REASONS, "tool_calls"):
+        return None
+    return choice
+
+
+async def complete_json(
+    messages: Messages, settings: Settings, schema: type[BaseModel]
+) -> str:
+    """Return a model's reply as JSON text shaped like `schema`.
+
+    The schema is a request, not a promise: models still write wrong values, so the
+    caller must validate the text itself.
+    """
+
+    async def attempt(model: ModelChoice) -> str | None:
+        """Ask one model; None if it returned nothing usable."""
+        choice = await request_whole_reply(
+            model,
+            messages,
+            settings.llm_timeout_seconds,
+            response_format=schema,
+        )
+        return choice.message.content if choice and choice.message.content else None
+
+    return await first_successful_reply(settings, attempt)
+
+
+async def complete_with_tools(
+    messages: Messages, tools: ToolDefinitions, settings: Settings
+) -> AssistantTurn:
+    """Let a model answer or ask for tool calls. Our code runs the tools, not the model."""
+
+    async def attempt(model: ModelChoice) -> AssistantTurn | None:
+        """Ask one model; None if it returned neither text nor tool calls."""
+        # An empty tool list is rejected by some providers; omit it to get a plain answer.
+        options = {"tools": tools, "tool_choice": "auto"} if tools else {}
+        choice = await request_whole_reply(
+            model, messages, settings.llm_timeout_seconds, **options
+        )
+        if choice is None:
+            return None
+        calls = [
+            ToolCall(call.id, call.function.name, call.function.arguments or "{}")
+            for call in choice.message.tool_calls or []
+        ]
+        content = choice.message.content
+        if not calls and not content:
+            return None
+        return AssistantTurn(content=content, tool_calls=calls, model=model.name)
+
+    return await first_successful_reply(settings, attempt)
