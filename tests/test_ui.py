@@ -254,3 +254,213 @@ def test_new_conversation_clears_the_messages(monkeypatch: pytest.MonkeyPatch) -
 
     assert screen.session_state["chats"]["doc-1"] == []
     assert "doc-1" not in screen.session_state["sessions"]
+
+
+# --- the claim check ---
+
+TRIAGE_RESULT = {
+    "decision": "not_covered",
+    "reasoning": "A 24-month waiting period applies [see waiting-0].",
+    "cited_clauses": [
+        {"id": "waiting-0", "label": "Waiting: Cataract", "pages": "5", "text": "24 months."},
+        {"id": "chunk-2", "label": "", "pages": "3-4", "text": "Cataract is covered."},
+    ],
+    "tool_calls": [
+        {"step": 1, "tool": "check_waiting_period", "arguments": "{}", "ok": True},
+        {"step": 1, "tool": "search_policy", "arguments": "{}", "ok": False},
+    ],
+    "steps_used": 2,
+    "warning": None,
+    "prompt_version": "v1",
+}
+
+
+def decision_words(decision: str) -> str:
+    """The label without its emoji, which Streamlit shows as the alert's icon instead."""
+    return formatting.decision_label(decision).split(" ", 1)[1]
+
+
+def claim_screen(monkeypatch: pytest.MonkeyPatch, outcome: object = TRIAGE_RESULT) -> tuple:
+    """Open the claim check with a fake agent. Returns the screen and the calls it received."""
+    calls: list[tuple] = []
+
+    def triage(_client: object, document_id: str, incident: str) -> dict:
+        """Record the call; raise or return the outcome."""
+        calls.append((document_id, incident))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(api_client, "list_documents", lambda _: [document()])
+    monkeypatch.setattr(api_client, "triage_claim", triage)
+    screen = AppTest.from_file(APP_FILE, default_timeout=60).run()
+    screen.radio[0].set_value("Check a claim").run()
+    return screen, calls
+
+
+def check_claim(screen: AppTest, incident: str = "Policy is 6 months old, cataract.") -> AppTest:
+    """Type an incident and press the button."""
+    screen.text_area[0].set_value(incident).run()
+    return next(b for b in screen.button if b.label == "Check claim").click().run()
+
+
+def test_the_claim_check_replaces_the_chat_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One mode at a time, and the chat is still there when the user switches back."""
+    screen, _ = claim_screen(monkeypatch)
+
+    assert not screen.exception
+    assert len(screen.chat_input) == 0
+    assert screen.text_area[0].label == "Describe what happened"
+
+    screen.radio[0].set_value("Ask questions").run()
+
+    assert len(screen.chat_input) == 1
+
+
+def test_an_empty_incident_is_refused_without_calling_the_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No quota is spent, and the user is told what to do."""
+    screen, calls = claim_screen(monkeypatch)
+
+    screen = check_claim(screen, incident="   ")
+
+    assert not screen.exception
+    assert "Describe the incident first" in screen.warning[0].value
+    assert calls == []
+
+
+def test_the_opinion_is_shown_with_its_clauses_and_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision in words, reasoning, cited clauses with pages, and what the agent did."""
+    screen, calls = claim_screen(monkeypatch)
+
+    screen = check_claim(screen)
+
+    assert not screen.exception
+    assert calls == [("doc-1", "Policy is 6 months old, cataract.")]
+    assert screen.error[0].value == decision_words("not_covered")
+    assert "waiting period applies" in screen.markdown[0].value
+    labels = [expander.label for expander in screen.expander]
+    assert labels == [
+        formatting.escape_markdown("Waiting: Cataract, page 5"),
+        formatting.escape_markdown("chunk-2, pages 3-4"),
+        "How the agent checked",
+    ]
+    assert [t.value for t in screen.text] == [
+        "24 months.",
+        "Cataract is covered.",
+        "Step 1: Checked a waiting period",
+        "Step 1: Searched the policy (failed)",
+    ]
+    assert any("Steps used: 2" in c.value for c in screen.caption)
+    assert any("not a decision on the claim" in c.value for c in screen.caption)
+
+
+@pytest.mark.parametrize(
+    ("decision", "shown"),
+    [("likely_covered", "success"), ("needs_review", "warning")],
+)
+def test_each_decision_has_its_own_look_and_words(
+    monkeypatch: pytest.MonkeyPatch, decision: str, shown: str
+) -> None:
+    """Not only colour: the label says it too."""
+    screen, _ = claim_screen(monkeypatch, TRIAGE_RESULT | {"decision": decision})
+
+    screen = check_claim(screen)
+
+    box = getattr(screen, shown)[0]
+    assert box.value == decision_words(decision)
+
+
+def test_a_warning_from_the_agent_is_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A result made more cautious says why."""
+    result = TRIAGE_RESULT | {"decision": "needs_review", "warning": "No verifiable clause."}
+    screen, _ = claim_screen(monkeypatch, result)
+
+    screen = check_claim(screen)
+
+    assert [w.value for w in screen.warning] == [
+        decision_words("needs_review"),
+        formatting.escape_markdown("No verifiable clause."),
+    ]
+
+
+def test_agent_text_is_shown_literally(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model reply cannot add links or images."""
+    hostile = TRIAGE_RESULT | {"reasoning": "![x](http://evil/?q=1) [click](http://evil)"}
+    screen, _ = claim_screen(monkeypatch, hostile)
+
+    screen = check_claim(screen)
+
+    shown = screen.markdown[0].value
+    assert "](" not in shown
+    assert "![" not in shown
+
+
+def test_a_failed_check_shows_the_reason_and_no_old_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A daily limit is explained, and an earlier opinion does not linger beside it."""
+    screen, _ = claim_screen(monkeypatch)
+    screen = check_claim(screen)
+    assert "doc-1" in screen.session_state["claims"]
+    monkeypatch.setattr(
+        api_client,
+        "triage_claim",
+        lambda *_: (_ for _ in ()).throw(api_client.ApiError("Daily limit reached.")),
+    )
+
+    screen = check_claim(screen)
+
+    assert not screen.exception
+    assert "Daily limit reached" in screen.error[0].value
+    assert "doc-1" not in screen.session_state["claims"]
+    assert len(screen.expander) == 0
+
+
+def test_the_opinion_survives_a_screen_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Changing mode and coming back does not lose it, and costs no new agent run."""
+    screen, calls = claim_screen(monkeypatch)
+    screen = check_claim(screen)
+
+    screen.radio[0].set_value("Ask questions").run()
+    screen.radio[0].set_value("Check a claim").run()
+
+    assert screen.error[0].value == decision_words("not_covered")
+    assert len(calls) == 1
+
+
+def test_claim_labels_are_readable() -> None:
+    """Decisions, clauses and tool steps read as plain words."""
+    assert formatting.decision_label("needs_review") == "🔎 Needs human review"
+    assert formatting.decision_label("odd") == "odd"
+    assert formatting.clause_title({"id": "c", "label": "", "pages": "4"}) == "c, page 4"
+    assert formatting.clause_title({"id": "c", "label": "L", "pages": "4-5"}) == "L, pages 4-5"
+    assert formatting.tool_call_line({"step": 2, "tool": "weird", "ok": True}) == "Step 2: weird"
+
+
+def test_the_claim_request_is_sent_with_a_long_timeout() -> None:
+    """The agent makes several model calls, so the screen waits longer than for a chat reply."""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Capture the request and answer."""
+        seen.update(json.loads(request.content), url=str(request.url))
+        seen["timeout"] = request.extensions["timeout"]
+        return httpx.Response(200, json={"decision": "needs_review"})
+
+    result = api_client.triage_claim(client_with(handler), "doc", "what happened")
+
+    assert result == {"decision": "needs_review"}
+    assert seen["document_id"] == "doc"
+    assert seen["incident"] == "what happened"
+    assert seen["url"].endswith("/claims/triage")
+    assert seen["timeout"]["read"] == api_client.TRIAGE_TIMEOUT.read
+
+
+def test_a_claim_refusal_becomes_a_readable_error() -> None:
+    """The API's own explanation reaches the screen."""
+    client = client_with(lambda _: httpx.Response(503, json={"detail": "Try again later."}))
+
+    with pytest.raises(api_client.ApiError, match="Try again later."):
+        api_client.triage_claim(client, "doc", "x")

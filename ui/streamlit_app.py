@@ -4,9 +4,19 @@ import streamlit as st
 
 from app.core.config import get_settings
 from ui import api_client
-from ui.formatting import escape_markdown, source_title, status_label
+from ui.formatting import (
+    clause_title,
+    decision_label,
+    escape_markdown,
+    source_title,
+    status_label,
+    tool_call_line,
+)
 
 MAX_QUESTION_CHARACTERS = 1000
+MAX_INCIDENT_CHARACTERS = 3000
+ASK_MODE = "Ask questions"
+CLAIM_MODE = "Check a claim"
 INCOMPLETE_NOTE = "This answer is incomplete. Do not rely on it."
 
 
@@ -121,11 +131,63 @@ def show_chat(client: httpx.Client, document: dict) -> None:
         st.rerun()
 
 
+def show_triage_result(result: dict) -> None:
+    """Draw the agent's first opinion, the clauses it relied on and how it checked."""
+    # Words as well as colour, and the same wording as the label.
+    announce = {"likely_covered": st.success, "not_covered": st.error}.get(
+        result["decision"], st.warning
+    )
+    announce(decision_label(result["decision"]))
+    st.markdown(escape_markdown(result["reasoning"]))
+    if result["warning"]:
+        st.warning(escape_markdown(result["warning"]))
+    if result["cited_clauses"]:
+        st.markdown("**Clauses relied on**")
+        for clause in result["cited_clauses"]:
+            with st.expander(escape_markdown(clause_title(clause))):
+                st.text(clause["text"])
+    with st.expander("How the agent checked"):
+        for call in result["tool_calls"]:
+            st.text(tool_call_line(call))
+        st.caption(f"Steps used: {result['steps_used']}")
+    st.caption("A first opinion to help a claims officer. It is not a decision on the claim.")
+
+
+def show_claim_check(client: httpx.Client, document: dict) -> None:
+    """Describe an incident and get the agent's first opinion on it."""
+    document_id = document["document_id"]
+    incident = st.text_area(
+        "Describe what happened",
+        max_chars=MAX_INCIDENT_CHARACTERS,
+        height=160,
+        placeholder="For example: My policy is 30 months old and I need cataract surgery.",
+        help="Say what happened and how long the policy has been in force.",
+        key=f"incident-{document_id}",
+    )
+    # Not disabled while empty: a text box only hands over its text when it loses focus, so a
+    # disabled button could swallow a phone user's first tap.
+    if st.button("Check claim", width="stretch"):
+        if not incident.strip():
+            st.warning("Describe the incident first.")
+        else:
+            try:
+                with st.spinner("Checking the policy… this can take up to a minute."):
+                    result = api_client.triage_claim(client, document_id, incident)
+            except api_client.ApiError as error:
+                st.session_state.claims.pop(document_id, None)
+                st.error(escape_markdown(str(error)))
+            else:
+                st.session_state.claims[document_id] = result
+    if result := st.session_state.claims.get(document_id):
+        show_triage_result(result)
+
+
 def main() -> None:
     """Draw the whole screen."""
     st.set_page_config(page_title="InsureAssist", page_icon="🛡️")
     st.session_state.setdefault("chats", {})
     st.session_state.setdefault("sessions", {})
+    st.session_state.setdefault("claims", {})
     client = get_client()
 
     st.title("InsureAssist")
@@ -153,7 +215,16 @@ def main() -> None:
             "then press Refresh status."
         )
         return
-    show_chat(client, document)
+    mode = st.radio(
+        "What do you want to do?",
+        [ASK_MODE, CLAIM_MODE],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if mode == CLAIM_MODE:
+        show_claim_check(client, document)
+    else:
+        show_chat(client, document)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ import httpx
 
 # Answers can pause while the model thinks or the embedding model loads.
 TIMEOUT = httpx.Timeout(120, connect=5)
+# A claim check makes several model calls one after another, so it can take a minute or more.
+TRIAGE_TIMEOUT = httpx.Timeout(180, connect=5)
 UNREACHABLE_MESSAGE = "The InsureAssist server cannot be reached. Please try again shortly."
 DOCUMENT_LIMIT = 100
 
@@ -85,3 +87,9 @@ def stream_chat(
         raise ApiError("The connection was lost. Please ask again.") from error
     if not finished:
         raise ApiError("The answer ended unexpectedly. Please ask again.")
+
+
+def triage_claim(client: httpx.Client, document_id: str, incident: str) -> dict:
+    """Ask the agent for a first opinion on an incident. Raises ApiError if it cannot."""
+    body = {"document_id": document_id, "incident": incident}
+    return send(client, "POST", "/claims/triage", json=body, timeout=TRIAGE_TIMEOUT).json()

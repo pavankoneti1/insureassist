@@ -10,6 +10,17 @@ STATUS_LABELS = {
     "ready": "✅ Ready",
     "failed": "❌ Failed",
 }
+DECISION_LABELS = {
+    "likely_covered": "✅ Likely covered",
+    "not_covered": "❌ Not covered",
+    "needs_review": "🔎 Needs human review",
+}
+TOOL_LABELS = {
+    "search_policy": "Searched the policy",
+    "get_policy_summary": "Read the policy summary",
+    "check_waiting_period": "Checked a waiting period",
+    "list_exclusions": "Looked through the exclusions",
+}
 
 
 def escape_markdown(text: str) -> str:
@@ -29,3 +40,20 @@ def source_title(citation: dict) -> str:
     start, end = citation["page_start"], citation["page_end"]
     pages = f"page {start}" if start == end else f"pages {start}-{end}"
     return f"[{citation['number']}] {citation['filename']}, {pages}"
+
+
+def decision_label(decision: str) -> str:
+    """The agent's decision in words, so it never relies on colour alone."""
+    return DECISION_LABELS.get(decision, decision)
+
+
+def clause_title(clause: dict) -> str:
+    """The title of one cited clause, with its page or pages."""
+    pages = f"pages {clause['pages']}" if "-" in clause["pages"] else f"page {clause['pages']}"
+    return f"{clause['label'] or clause['id']}, {pages}"
+
+
+def tool_call_line(call: dict) -> str:
+    """One line of the agent's trace."""
+    failed = "" if call["ok"] else " (failed)"
+    return f"Step {call['step']}: {TOOL_LABELS.get(call['tool'], call['tool'])}{failed}"
