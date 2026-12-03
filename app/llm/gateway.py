@@ -235,7 +235,11 @@ async def first_successful_reply(
 
 
 async def request_whole_reply(
-    model: ModelChoice, messages: Messages, timeout: float, **options: Any
+    model: ModelChoice,
+    messages: Messages,
+    timeout: float,
+    max_tokens: int = MAX_OUTPUT_TOKENS,
+    **options: Any,
 ) -> Any:
     """Call one model without streaming and return its first choice, or None if unusable."""
     started_at = time.perf_counter()
@@ -245,7 +249,7 @@ async def request_whole_reply(
             api_key=model.api_key,
             messages=messages,
             temperature=TEMPERATURE,
-            max_tokens=MAX_OUTPUT_TOKENS,
+            max_tokens=max_tokens,
             timeout=timeout,
             num_retries=RETRIES_PER_MODEL,
             drop_params=True,
@@ -297,21 +301,50 @@ def strip_limits(node: Any) -> Any:
     }
 
 
+def require_all_properties(node: Any) -> Any:
+    """Return a copy of a JSON schema in which every object property is required.
+
+    Pydantic leaves fields that have defaults out of "required", and Gemini then simply
+    skips them (empty exclusions, no insurer). Pydantic still fills defaults when it
+    validates, so this only changes what the provider is asked to write.
+    """
+    if isinstance(node, list):
+        return [require_all_properties(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    result = {
+        key: (
+            {name: require_all_properties(sub) for name, sub in value.items()}
+            if key in NAME_MAPPINGS
+            else require_all_properties(value)
+        )
+        for key, value in node.items()
+    }
+    if isinstance(result.get("properties"), dict):
+        result["required"] = list(result["properties"])
+    return result
+
+
 def json_response_format(schema: type[BaseModel]) -> dict[str, Any]:
     """Return the provider setting that asks for JSON shaped like `schema`."""
     return {
         "type": "json_schema",
         "json_schema": {
             "name": schema.__name__,
-            "schema": strip_limits(schema.model_json_schema()),
+            "schema": require_all_properties(strip_limits(schema.model_json_schema())),
         },
     }
 
 
 async def complete_json(
-    messages: Messages, settings: Settings, schema: type[BaseModel]
+    messages: Messages,
+    settings: Settings,
+    schema: type[BaseModel],
+    max_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> str:
     """Return a model's reply as JSON text shaped like `schema`.
+
+    `max_tokens` must fit the whole JSON: a cut-off reply is unusable.
 
     The schema is a request, not a promise: models still write wrong values, so the
     caller must validate the text itself.
@@ -323,6 +356,7 @@ async def complete_json(
             model,
             messages,
             settings.llm_timeout_seconds,
+            max_tokens,
             response_format=json_response_format(schema),
         )
         return choice.message.content if choice and choice.message.content else None

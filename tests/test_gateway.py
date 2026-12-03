@@ -480,3 +480,47 @@ def test_real_policy_schema_loses_every_limit() -> None:
     for keyword in gateway.LIMIT_KEYWORDS:
         assert f"'{keyword}'" not in sent
     assert "waiting_periods" in sent
+
+
+def test_require_all_properties_marks_nested_fields_required() -> None:
+    """Fields with defaults must still be asked for, or the provider leaves them out."""
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}, "b": {"$ref": "#/$defs/Inner"}},
+        "$defs": {"Inner": {"type": "object", "properties": {"c": {"type": "integer"}}}},
+    }
+
+    required = gateway.require_all_properties(schema)
+
+    assert required["required"] == ["a", "b"]
+    assert required["$defs"]["Inner"]["required"] == ["c"]
+    assert "required" not in schema
+
+
+def test_require_all_properties_keeps_a_field_named_required() -> None:
+    """A property called "properties" or "required" is a name, not a keyword."""
+    schema = {"type": "object", "properties": {"required": {"type": "string"}}}
+
+    assert gateway.require_all_properties(schema)["required"] == ["required"]
+
+
+def test_real_policy_schema_requires_exclusions_and_insurer() -> None:
+    """Regression: Gemini returned no insurer and no exclusions when they were optional."""
+    from app.ingestion.schemas import PolicySummary
+
+    sent = gateway.json_response_format(PolicySummary)["json_schema"]["schema"]
+
+    assert set(sent["required"]) == {
+        "policy_number", "insurer", "sum_insured", "waiting_periods", "exclusions"
+    }
+
+
+def test_json_reply_can_ask_for_a_bigger_output_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Long JSON needs more room than a chat answer; the default stays small."""
+    completion = fake_provider(monkeypatch, whole("{}"), whole("{}"))
+
+    asyncio.run(gateway.complete_json(MESSAGES, make_settings(), Verdict, max_tokens=9000))
+    assert completion.await_args.kwargs["max_tokens"] == 9000
+
+    asyncio.run(gateway.complete_json(MESSAGES, make_settings(), Verdict))
+    assert completion.await_args.kwargs["max_tokens"] == gateway.MAX_OUTPUT_TOKENS

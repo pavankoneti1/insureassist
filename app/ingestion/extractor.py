@@ -25,6 +25,9 @@ EXTRACTION_QUERIES = (
     "list of exclusions: what is not covered",
 )
 CHUNKS_PER_QUERY = 6
+# A full summary lists dozens of exclusions, and some models also spend tokens thinking.
+# The usual chat limit would cut the JSON off, and a cut-off reply cannot be used.
+EXTRACTION_MAX_OUTPUT_TOKENS = 16384
 # A ceiling on the prompt size, so one extraction fits the free tier's token limits.
 MAX_EXCERPTS = 20
 # The first reply and one correction. More tries would spend quota on a model that is
@@ -106,7 +109,9 @@ async def extract_summary(
     messages: gateway.Messages = prompts.build_extraction_messages(excerpts)
     problems: list[str] = []
     for attempt in range(1, MODEL_ATTEMPTS + 1):
-        reply = await gateway.complete_json(messages, settings, PolicySummary)
+        reply = await gateway.complete_json(
+            messages, settings, PolicySummary, EXTRACTION_MAX_OUTPUT_TOKENS
+        )
         try:
             summary = PolicySummary.model_validate_json(reply)
         except ValidationError as error:

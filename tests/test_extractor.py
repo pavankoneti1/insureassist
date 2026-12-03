@@ -145,8 +145,9 @@ def test_a_valid_reply_is_returned_after_one_call(monkeypatch: pytest.MonkeyPatc
     assert summary.insurer == "Bajaj"
     assert summary.waiting_periods[0].months == 24
     assert model.await_count == 1
-    messages, _settings, schema = model.await_args.args
+    messages, _settings, schema, max_tokens = model.await_args.args
     assert schema is PolicySummary
+    assert max_tokens == extractor.EXTRACTION_MAX_OUTPUT_TOKENS
     assert messages[0] == {"role": "system", "content": prompts.EXTRACTION_SYSTEM_PROMPT}
     assert "Asthma waiting 24 months" in messages[1]["content"]
     assert 'pages="3-4"' in messages[1]["content"]
