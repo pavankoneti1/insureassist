@@ -16,8 +16,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
-from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # bge-small-en-v1.5 produces vectors of this length. A different model needs a migration.
@@ -56,6 +57,17 @@ class DocumentStatus(StrEnum):
     FAILED = "failed"
 
 
+class ExtractionStatus(StrEnum):
+    """Where a policy's summary is in the extraction process."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    DONE = "done"
+    FAILED = "failed"
+    # The language models' daily limit was reached. Tried again once retry_after has passed.
+    WAITING = "waiting"
+
+
 class Document(Base):
     """One uploaded policy PDF."""
 
@@ -87,6 +99,9 @@ class Document(Base):
     )
 
     chunks: Mapped[list["Chunk"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
+    policy: Mapped["Policy | None"] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
 
@@ -128,3 +143,54 @@ class Chunk(Base):
     )
 
     document: Mapped[Document] = relationship(back_populates="chunks")
+
+
+class Policy(Base):
+    """The key facts of one document, extracted by a language model.
+
+    The row exists as soon as the document is ready, so a summary that is still waiting
+    for the model is visible and can be retried. The fact columns stay empty until done.
+    """
+
+    __tablename__ = "policies"
+    __table_args__ = (
+        # The background sweep looks for rows to retry by status and time.
+        Index("ix_policies_extraction_status_retry_after", "extraction_status", "retry_after"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Unique: one summary per document. Deleting the document deletes its summary.
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), unique=True
+    )
+    extraction_status: Mapped[ExtractionStatus] = mapped_column(
+        Enum(
+            ExtractionStatus,
+            name="extraction_status",
+            native_enum=False,
+            create_constraint=True,
+            length=20,
+            values_callable=lambda statuses: [status.value for status in statuses],
+        ),
+        default=ExtractionStatus.PENDING,
+        # The migration also creates rows for existing documents, in plain SQL.
+        server_default=ExtractionStatus.PENDING.value,
+    )
+    # Tries so far. Wrong or unreadable model output counts; a reached daily limit does not.
+    attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # Earliest time the sweep may try again, for rows in the "waiting" status.
+    retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    policy_number: Mapped[str | None] = mapped_column(String(200))
+    insurer: Mapped[str | None] = mapped_column(String(200))
+    sum_insured: Mapped[str | None] = mapped_column(String(200))
+    # Lists of WaitingPeriod and Exclusion (app/ingestion/schemas.py). Always read whole,
+    # never filtered in SQL, so JSON is simpler than a table each. NULL until extracted.
+    waiting_periods: Mapped[list[dict] | None] = mapped_column(JSONB)
+    exclusions: Mapped[list[dict] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    document: Mapped[Document] = relationship(back_populates="policy")

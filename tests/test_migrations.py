@@ -92,3 +92,31 @@ def test_downgrade_removes_both_tables() -> None:
 
     sql = output.getvalue()
     assert sql.index("DROP TABLE chunks") < sql.index("DROP TABLE documents")
+
+
+def test_policies_table_is_created_and_existing_documents_are_queued() -> None:
+    """Ready documents from before the migration get a pending row to be extracted."""
+    output = io.StringIO()
+
+    command.upgrade(alembic_config(output), "0004:0005", sql=True)
+
+    sql = output.getvalue()
+    assert sql.index("CREATE TABLE policies") < sql.index("INSERT INTO policies")
+    assert "CONSTRAINT uq_policies_document_id UNIQUE (document_id)" in sql
+    assert "ON DELETE CASCADE" in sql
+    assert "extraction_status VARCHAR(20) DEFAULT 'pending' NOT NULL" in sql
+    assert "waiting_periods JSONB" in sql
+    assert "CREATE INDEX ix_policies_extraction_status_retry_after" in sql
+    assert "FROM documents WHERE status = 'ready'" in sql
+
+
+def test_policies_downgrade_removes_the_table() -> None:
+    """The table can be undone; the facts can be extracted again."""
+    output = io.StringIO()
+
+    command.downgrade(alembic_config(output), "0005:0004", sql=True)
+
+    sql = output.getvalue()
+    assert sql.index("DROP INDEX ix_policies_extraction_status_retry_after") < sql.index(
+        "DROP TABLE policies"
+    )
