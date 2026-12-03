@@ -16,9 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.logging import request_id_var
-from app.db.models import Document, DocumentStatus
+from app.db.models import Document, DocumentStatus, ExtractionStatus, Policy
 from app.db.session import get_session
 from app.ingestion import lifecycle, queue, storage
+from app.ingestion.schemas import Exclusion, WaitingPeriod
 
 BYTES_PER_MB = 1024 * 1024
 DEFAULT_PAGE_SIZE = 20
@@ -153,3 +154,36 @@ async def get_document(document_id: uuid.UUID, database: Database) -> DocumentRe
     if document is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found.")
     return DocumentResponse.model_validate(document)
+
+
+class PolicySummaryResponse(BaseModel):
+    """The key facts of a policy, or how far their extraction has got."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    extraction_status: ExtractionStatus
+    # Why the summary is waiting or failed. Always our own wording, never a raw error.
+    error_message: str | None = None
+    # When a waiting summary will be tried again.
+    retry_after: datetime | None = None
+    # The facts stay empty until the status is "done".
+    policy_number: str | None = None
+    insurer: str | None = None
+    sum_insured: str | None = None
+    waiting_periods: list[WaitingPeriod] | None = None
+    exclusions: list[Exclusion] | None = None
+
+
+@router.get(
+    "/{document_id}/summary",
+    responses={404: {"description": "No such document"}},
+)
+async def get_policy_summary(document_id: uuid.UUID, database: Database) -> PolicySummaryResponse:
+    """Return a document's extracted policy facts, or the status of their extraction."""
+    policy = await database.scalar(select(Policy).where(Policy.document_id == document_id))
+    if policy is not None:
+        return PolicySummaryResponse.model_validate(policy)
+    # No row yet: the document is still being ingested, or the worker has not noticed it.
+    if await database.get(Document, document_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found.")
+    return PolicySummaryResponse(extraction_status=ExtractionStatus.PENDING)

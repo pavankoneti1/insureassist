@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.logging import request_id_var
 from app.db import session
-from app.ingestion import chunker, lifecycle, parser, storage, tokenizer
-from app.ingestion.queue import INGEST_TASK_NAME
+from app.ingestion import chunker, lifecycle, parser, queue, storage, summaries, tokenizer
+from app.ingestion.queue import INGEST_TASK_NAME, SWEEP_TASK_NAME
 from app.rag import embeddings
 from worker.celery_app import celery_app
 
@@ -19,6 +19,18 @@ MAX_RETRIES = 3
 FIRST_RETRY_DELAY_SECONDS = 30
 NO_TEXT_REASON = "No searchable text was found in the PDF."
 GAVE_UP_REASON = "Processing failed. Upload the file again to retry."
+# How often the worker looks for summaries to retry. A new document does not wait for this:
+# its upload requests a sweep at once. The tick covers retries and lost requests.
+SWEEP_INTERVAL_SECONDS = 30 * 60
+
+celery_app.conf.beat_schedule = {
+    "extract-due-summaries": {
+        "task": SWEEP_TASK_NAME,
+        "schedule": SWEEP_INTERVAL_SECONDS,
+        # A tick that waited in the queue longer than an interval is stale: the next one is due.
+        "options": {"expires": SWEEP_INTERVAL_SECONDS},
+    }
+}
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +101,29 @@ async def give_up(document_id: uuid.UUID, job_id: str) -> None:
         await session.close_engine()
 
 
+async def process_sweep() -> None:
+    """Extract the due summaries with their own database connections."""
+    try:
+        async with AsyncSession(session.get_engine()) as database:
+            await summaries.run_sweep(database, get_settings())
+    finally:
+        await session.close_engine()
+
+
+def request_summary_sweep() -> None:
+    """Ask for a sweep now. If the queue is down, the next scheduled sweep does the work."""
+    try:
+        queue.enqueue_summary_sweep()
+    except queue.QueueUnavailableError:
+        logger.warning("could not request a summary sweep")
+
+
+@celery_app.task(name=SWEEP_TASK_NAME)
+def sweep_policy_summaries() -> None:
+    """Celery entry point. No retries: the schedule brings the next try."""
+    asyncio.run(process_sweep())
+
+
 @celery_app.task(name=INGEST_TASK_NAME, bind=True, max_retries=MAX_RETRIES)
 def ingest_document(task: Task, document_id: str, request_id: str | None = None) -> None:
     """Celery entry point. Temporary failures are retried, waiting longer each time."""
@@ -106,5 +141,8 @@ def ingest_document(task: Task, document_id: str, request_id: str | None = None)
         delay = FIRST_RETRY_DELAY_SECONDS * 2**task.request.retries
         logger.warning("ingestion will retry", extra=details | {"retry_in_seconds": delay})
         raise task.retry(exc=error, countdown=delay) from error
+    else:
+        # Outside the try: a problem asking for the sweep must not retry a finished ingestion.
+        request_summary_sweep()
     finally:
         request_id_var.reset(token)

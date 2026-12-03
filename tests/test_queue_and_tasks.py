@@ -13,9 +13,12 @@ from kombu.exceptions import OperationalError
 
 from app.core.logging import JsonFormatter, request_id_var
 from app.db import session
-from app.ingestion import lifecycle, parser, queue, tasks, tokenizer
+from app.ingestion import lifecycle, parser, queue, summaries, tasks, tokenizer
 from app.rag import embeddings
 from worker.celery_app import celery_app, use_json_logging
+
+# The autouse fixture below replaces this; the tests of the function itself put it back.
+REAL_ENQUEUE_SUMMARY_SWEEP = queue.enqueue_summary_sweep
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +30,14 @@ def fake_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     embed = MagicMock(side_effect=lambda texts, _model_dir: [[0.0]] * len(texts))
     monkeypatch.setattr(embeddings, "embed_passages", embed)
     return embed
+
+
+@pytest.fixture(autouse=True)
+def sweep_request(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Record requests for a summary sweep instead of contacting Redis."""
+    fake = MagicMock()
+    monkeypatch.setattr(queue, "enqueue_summary_sweep", fake)
+    return fake
 
 
 @pytest.fixture
@@ -249,3 +260,112 @@ def test_all_retries_finish_before_a_document_counts_as_stale() -> None:
     total_wait = sum(tasks.FIRST_RETRY_DELAY_SECONDS * 2**n for n in range(tasks.MAX_RETRIES))
 
     assert total_wait < lifecycle.STALE_AFTER.total_seconds()
+
+
+def test_sweep_request_carries_no_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sweep looks at the database itself, so the message is only the task name."""
+    send_task = MagicMock()
+    monkeypatch.setattr(queue.celery_app, "send_task", send_task)
+    monkeypatch.setattr(queue, "enqueue_summary_sweep", REAL_ENQUEUE_SUMMARY_SWEEP)
+
+    queue.enqueue_summary_sweep()
+
+    assert send_task.call_args.args == (queue.SWEEP_TASK_NAME,)
+    assert "args" not in send_task.call_args.kwargs
+    assert send_task.call_args.kwargs["retry_policy"]["max_retries"] == 2
+
+
+def test_unreachable_broker_fails_the_sweep_request_clearly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Broker failures become QueueUnavailableError, like for ingestion."""
+    monkeypatch.setattr(queue, "enqueue_summary_sweep", REAL_ENQUEUE_SUMMARY_SWEEP)
+    monkeypatch.setattr(
+        queue.celery_app, "send_task", MagicMock(side_effect=OperationalError("refused"))
+    )
+
+    with pytest.raises(queue.QueueUnavailableError):
+        queue.enqueue_summary_sweep()
+
+
+def test_a_finished_ingestion_requests_a_sweep(
+    monkeypatch: pytest.MonkeyPatch, sweep_request: MagicMock
+) -> None:
+    """The summary starts at once, not at the next scheduled tick."""
+    monkeypatch.setattr(tasks, "process_document", AsyncMock())
+
+    tasks.ingest_document.apply(args=[str(uuid.uuid4())])
+
+    sweep_request.assert_called_once_with()
+
+
+def test_a_failed_ingestion_requests_no_sweep(
+    monkeypatch: pytest.MonkeyPatch, sweep_request: MagicMock
+) -> None:
+    """Nothing became ready, so there is nothing new to summarise."""
+    monkeypatch.setattr(tasks, "process_document", AsyncMock(side_effect=OSError("db down")))
+    monkeypatch.setattr(tasks.ingest_document, "retry", MagicMock(return_value=Retry()))
+
+    tasks.ingest_document.apply(args=[str(uuid.uuid4())])
+
+    sweep_request.assert_not_called()
+
+
+def test_a_down_queue_does_not_fail_a_finished_ingestion(
+    monkeypatch: pytest.MonkeyPatch, sweep_request: MagicMock
+) -> None:
+    """The scheduled sweep will find the document, so the ingestion still counts as done."""
+    monkeypatch.setattr(tasks, "process_document", AsyncMock())
+    sweep_request.side_effect = queue.QueueUnavailableError("down")
+    retry = MagicMock(return_value=Retry())
+    monkeypatch.setattr(tasks.ingest_document, "retry", retry)
+
+    result = tasks.ingest_document.apply(args=[str(uuid.uuid4())])
+
+    assert result.successful()
+    retry.assert_not_called()
+
+
+def test_the_sweep_task_is_registered_and_scheduled() -> None:
+    """The scheduler points at a task the worker knows, and drops stale ticks."""
+    entry = celery_app.conf.beat_schedule["extract-due-summaries"]
+
+    assert entry["task"] == queue.SWEEP_TASK_NAME
+    assert entry["task"] in celery_app.tasks
+    assert entry["schedule"] == tasks.SWEEP_INTERVAL_SECONDS
+    assert entry["options"]["expires"] == tasks.SWEEP_INTERVAL_SECONDS
+
+
+def test_the_scheduled_sweep_runs_before_a_waiting_summary_is_forgotten() -> None:
+    """Waiting summaries are noticed within an hour of becoming due."""
+    assert tasks.SWEEP_INTERVAL_SECONDS < summaries.RETRY_DELAY.total_seconds()
+
+
+def test_sweep_task_runs_one_sweep_and_closes_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each task has its own event loop, so its database connections are closed after it."""
+    sweep = AsyncMock()
+    close_engine = AsyncMock()
+    monkeypatch.setattr(summaries, "run_sweep", sweep)
+    monkeypatch.setattr(session, "get_engine", MagicMock())
+    monkeypatch.setattr(session, "close_engine", close_engine)
+
+    result = tasks.sweep_policy_summaries.apply()
+
+    assert result.successful()
+    sweep.assert_awaited_once()
+    close_engine.assert_awaited_once()
+
+
+def test_engine_is_closed_even_when_the_sweep_crashes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crash must not leak connections into the next task."""
+    monkeypatch.setattr(summaries, "run_sweep", AsyncMock(side_effect=OSError("db down")))
+    monkeypatch.setattr(session, "get_engine", MagicMock())
+    close_engine = AsyncMock()
+    monkeypatch.setattr(session, "close_engine", close_engine)
+
+    with pytest.raises(OSError):
+        asyncio.run(tasks.process_sweep())
+
+    close_engine.assert_awaited_once()

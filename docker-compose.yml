@@ -64,7 +64,9 @@ services:
   worker:
     <<: *app
     # One process: each one holds its own copy of the embedding model in memory.
-    command: celery -A worker.celery_app worker --concurrency 1
+    # -B runs the scheduler inside the worker, so no extra container is needed. Its schedule
+    # file goes to /tmp because the code folder is read-only.
+    command: celery -A worker.celery_app worker --concurrency 1 -B -s /tmp/celerybeat-schedule
     environment:
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0

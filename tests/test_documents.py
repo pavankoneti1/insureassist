@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import Settings, get_settings
 from app.core.logging import REQUEST_ID_HEADER
 from app.db import session
-from app.db.models import Document, DocumentStatus
+from app.db.models import Document, DocumentStatus, ExtractionStatus, Policy
 from app.ingestion import queue
 from app.main import create_app
 
@@ -283,3 +283,75 @@ def test_get_session_yields_a_session_bound_to_the_engine(
 
     assert database.bind is engine
     assert database.sync_session.expire_on_commit is False
+
+
+def summary_client(tmp_path: Path, policy: Policy | None, document: Document | None) -> TestClient:
+    """A client whose database holds the given policy row and document."""
+    database = fake_database(found=[policy])
+    database.get = AsyncMock(return_value=document)
+    return client_for(database, tmp_path)
+
+
+def test_a_finished_summary_shows_its_facts(tmp_path: Path) -> None:
+    """Facts and the pages to cite come back, and the retry bookkeeping stays hidden."""
+    policy = Policy(
+        extraction_status=ExtractionStatus.DONE,
+        attempts=2,
+        policy_number="P/123",
+        insurer="Bajaj",
+        sum_insured="Rs. 5,00,000",
+        waiting_periods=[{"condition": "Asthma", "months": 24, "page": 3}],
+        exclusions=[{"code": "Excl 18", "title": "Cosmetic surgery", "description": "", "page": 4}],
+    )
+
+    response = summary_client(tmp_path, policy, None).get(f"/documents/{uuid.uuid4()}/summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["extraction_status"] == "done"
+    assert body["insurer"] == "Bajaj"
+    assert body["waiting_periods"] == [{"condition": "Asthma", "months": 24, "page": 3}]
+    assert body["exclusions"][0]["code"] == "Excl 18"
+    assert "attempts" not in body
+    assert "id" not in body
+
+
+def test_a_waiting_summary_says_why_and_when(tmp_path: Path) -> None:
+    """The screen can tell the user the daily limit was reached and when it will retry."""
+    retry_after = datetime.now(UTC) + timedelta(hours=1)
+    policy = Policy(
+        extraction_status=ExtractionStatus.WAITING,
+        retry_after=retry_after,
+        error_message="The language models' daily limit was reached.",
+    )
+
+    response = summary_client(tmp_path, policy, None).get(f"/documents/{uuid.uuid4()}/summary")
+
+    body = response.json()
+    assert body["extraction_status"] == "waiting"
+    assert body["error_message"].startswith("The language models")
+    assert body["retry_after"] is not None
+    assert body["insurer"] is None
+    assert body["exclusions"] is None
+
+
+def test_a_document_without_a_summary_row_is_pending(tmp_path: Path) -> None:
+    """The document exists but the worker has not noticed it yet."""
+    response = summary_client(tmp_path, None, existing_document()).get(
+        f"/documents/{uuid.uuid4()}/summary"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["extraction_status"] == "pending"
+
+
+def test_summary_of_an_unknown_document_is_404(tmp_path: Path) -> None:
+    """Neither a summary row nor a document."""
+    response = summary_client(tmp_path, None, None).get(f"/documents/{uuid.uuid4()}/summary")
+
+    assert response.status_code == 404
+
+
+def test_summary_of_a_malformed_id_is_rejected(tmp_path: Path) -> None:
+    """The ID is validated before any query."""
+    assert summary_client(tmp_path, None, None).get("/documents/nope/summary").status_code == 422
