@@ -51,7 +51,7 @@ def make_tools(policy: Policy | None = None) -> tools.PolicyTools:
 def call(agent_tools: tools.PolicyTools, name: str, arguments: object = None) -> dict:
     """Run a tool the way the loop does: JSON text in, JSON text out."""
     raw = arguments if isinstance(arguments, str) else json.dumps(arguments or {})
-    return json.loads(asyncio.run(agent_tools.run(name, raw)))
+    return json.loads(asyncio.run(agent_tools.run(name, raw)).content)
 
 
 def chunk(index: int, pages: tuple[int, int] = (3, 3), content: str = "clause") -> RetrievedChunk:
@@ -389,3 +389,13 @@ def test_a_long_exclusion_list_is_cut_and_the_model_is_told() -> None:
     assert len(result["exclusions"]) == tools.MAX_EXCLUSIONS_RETURNED
     assert "45 exclusions match" in result["note"]
     assert "keyword" in result["note"]
+
+
+def test_a_result_says_whether_the_tool_worked() -> None:
+    """The loop records success or failure without reading the JSON."""
+    agent_tools = make_tools(make_policy())
+
+    worked = asyncio.run(agent_tools.run("get_policy_summary", "{}"))
+    failed = asyncio.run(agent_tools.run("nope", "{}"))
+
+    assert (worked.ok, failed.ok) == (True, False)

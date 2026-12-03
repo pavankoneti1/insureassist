@@ -47,6 +47,14 @@ class ToolInputError(ValueError):
 
 
 @dataclass(frozen=True)
+class ToolResult:
+    """What a tool run produced: the JSON text for the model, and whether it worked."""
+
+    content: str
+    ok: bool
+
+
+@dataclass(frozen=True)
 class Clause:
     """A piece of the policy a tool showed to the model, and so may be cited."""
 
@@ -236,7 +244,7 @@ class PolicyTools:
             "list_exclusions": (ExclusionArguments, self.list_exclusions),
         }
 
-    async def run(self, name: str, raw_arguments: str) -> str:
+    async def run(self, name: str, raw_arguments: str) -> ToolResult:
         """Run one tool the model asked for and return the JSON text to send back.
 
         Nothing raised here may stop the agent: a problem becomes an {"error": ...} result,
@@ -264,7 +272,7 @@ class PolicyTools:
                 "document_id": str(self.document_id),
             },
         )
-        return content
+        return ToolResult(content, ok)
 
     async def dispatch(self, name: str, raw_arguments: str) -> dict:
         """Check the arguments, then call the tool."""
