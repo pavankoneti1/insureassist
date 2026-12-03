@@ -319,7 +319,8 @@ def test_json_reply_asks_for_the_schema(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert text == '{"decision": "covered"}'
     options = completion.await_args.kwargs
-    assert options["response_format"] is Verdict
+    assert options["response_format"] == gateway.json_response_format(Verdict)
+    assert options["response_format"]["json_schema"]["name"] == "Verdict"
     assert "stream" not in options
     assert options["model"] == "primary"
 
@@ -430,3 +431,52 @@ def test_whole_reply_logs_have_counts_but_no_text(
     logged = " ".join(str(vars(record)) for record in caplog.records)
     for secret in ("secret question", "secret answer", "secret provider", "groq-key"):
         assert secret not in logged
+
+
+def test_limits_are_removed_from_the_schema_sent_to_providers() -> None:
+    """Gemini rejects schemas with size limits; the structure is all it needs."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "maxLength": 200, "minLength": 1},
+            "tags": {"type": "array", "maxItems": 5, "items": {"type": "integer", "minimum": 0}},
+            "maybe": {"anyOf": [{"type": "string", "maxLength": 9}, {"type": "null"}]},
+        },
+        "$defs": {
+            "Inner": {"type": "object", "properties": {"n": {"type": "integer", "maximum": 3}}}
+        },
+    }
+
+    stripped = gateway.strip_limits(schema)
+
+    assert stripped == {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "integer"}},
+            "maybe": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        },
+        "$defs": {"Inner": {"type": "object", "properties": {"n": {"type": "integer"}}}},
+    }
+    assert schema["properties"]["name"]["maxLength"] == 200
+
+
+def test_a_field_named_like_a_limit_is_kept() -> None:
+    """Only schema keywords are removed, never the names of the author's fields."""
+    schema = {"type": "object", "properties": {"minimum": {"type": "integer", "minimum": 1}}}
+
+    assert gateway.strip_limits(schema) == {
+        "type": "object",
+        "properties": {"minimum": {"type": "integer"}},
+    }
+
+
+def test_real_policy_schema_loses_every_limit() -> None:
+    """The project's own schema, as the providers will see it."""
+    from app.ingestion.schemas import PolicySummary
+
+    sent = str(gateway.json_response_format(PolicySummary))
+
+    for keyword in gateway.LIMIT_KEYWORDS:
+        assert f"'{keyword}'" not in sent
+    assert "waiting_periods" in sent

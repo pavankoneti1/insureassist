@@ -261,6 +261,53 @@ async def request_whole_reply(
     return choice
 
 
+# Gemini refuses a schema with size limits or value bounds ("too many states for serving").
+# Providers only need the structure; the caller's Pydantic model enforces the limits.
+LIMIT_KEYWORDS = frozenset(
+    {
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "pattern",
+    }
+)
+# Keys of these mappings are names chosen by the schema's author, not schema keywords.
+NAME_MAPPINGS = ("properties", "$defs")
+
+
+def strip_limits(node: Any) -> Any:
+    """Return a copy of a JSON schema without length, size and value limits."""
+    if isinstance(node, list):
+        return [strip_limits(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    return {
+        key: (
+            {name: strip_limits(sub_schema) for name, sub_schema in value.items()}
+            if key in NAME_MAPPINGS
+            else strip_limits(value)
+        )
+        for key, value in node.items()
+        if key not in LIMIT_KEYWORDS
+    }
+
+
+def json_response_format(schema: type[BaseModel]) -> dict[str, Any]:
+    """Return the provider setting that asks for JSON shaped like `schema`."""
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": schema.__name__,
+            "schema": strip_limits(schema.model_json_schema()),
+        },
+    }
+
+
 async def complete_json(
     messages: Messages, settings: Settings, schema: type[BaseModel]
 ) -> str:
@@ -276,7 +323,7 @@ async def complete_json(
             model,
             messages,
             settings.llm_timeout_seconds,
-            response_format=schema,
+            response_format=json_response_format(schema),
         )
         return choice.message.content if choice and choice.message.content else None
 
