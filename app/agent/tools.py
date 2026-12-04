@@ -182,9 +182,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 # --- plain functions, easy to test without a database ---
 
 
+def singular(word: str) -> str:
+    """Drop a plural "s", so "cataract" finds "Cataracts". Crude, but enough for matching."""
+    return word[:-1] if word.endswith("s") and not word.endswith("ss") and len(word) > 3 else word
+
+
 def significant_words(text: str) -> set[str]:
-    """Return the lowercase words that help tell conditions apart."""
-    return {word for word in WORDS.findall(text.lower()) if len(word) >= MIN_MATCH_WORD_LENGTH}
+    """Return the lowercase, singular words that help tell conditions apart."""
+    return {
+        singular(word)
+        for word in WORDS.findall(text.lower())
+        if len(word) >= MIN_MATCH_WORD_LENGTH
+    }
 
 
 def find_waiting_periods(periods: list[dict], condition: str) -> list[tuple[int, dict]]:

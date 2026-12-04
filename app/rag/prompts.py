@@ -80,7 +80,7 @@ def build_messages(question: str, chunks: list[RetrievedChunk]) -> list[dict[str
 
 
 # Versioned apart from the chat prompt: changing one must not change the other's traces.
-EXTRACTION_PROMPT_VERSION = "v1"
+EXTRACTION_PROMPT_VERSION = "v2"
 
 # Fixed text only. The schema is also sent to providers that support it, but not all do.
 EXTRACTION_SYSTEM_PROMPT = """You extract key facts from one insurance policy and reply \

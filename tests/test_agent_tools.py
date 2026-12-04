@@ -399,3 +399,25 @@ def test_a_result_says_whether_the_tool_worked() -> None:
     failed = asyncio.run(agent_tools.run("nope", "{}"))
 
     assert (worked.ok, failed.ok) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("asked", "stored"),
+    [
+        ("cataract", "Cataracts"),
+        ("Cataracts", "cataract surgery"),
+        ("hernia", "Hernia of all types"),
+    ],
+)
+def test_plural_and_singular_conditions_match(asked: str, stored: str) -> None:
+    """Regression: "cataract" did not find "Cataracts", so a passed wait looked unknown."""
+    periods = [{"condition": stored, "months": 24, "page": 8}]
+
+    assert len(tools.find_waiting_periods(periods, asked)) == 1
+
+
+def test_singular_keeps_words_that_only_end_in_s() -> None:
+    """Words ending in "ss", and short words, stay as they are."""
+    assert tools.singular("cataracts") == "cataract"
+    assert tools.singular("class") == "class"
+    assert tools.singular("gas") == "gas"
