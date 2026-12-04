@@ -130,10 +130,15 @@ def test_report_is_saved_under_the_time_and_commit(
         behaved_correctly=True,
     )
 
-    report = run_evals.build_report([result], SETTINGS, 5, True, stopped=False)
+    arguments = run_evals.parse_arguments(["--label", "no-rerank", "--top-k", "3"])
+
+    report = run_evals.build_report([result], SETTINGS, arguments, stopped=False)
     path = run_evals.save_report(report, tmp_path)
 
-    assert path.name.endswith("-abc1234.json")
+    assert path.name.endswith("-abc1234-no-rerank.json")
+    assert report["run"]["top_k"] == 3
+    assert report["run"]["label"] == "no-rerank"
+    assert report["run"]["database"] == "main"
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["run"]["git_sha"] == "abc1234"
     assert saved["run"]["uncommitted_changes"] is True
@@ -176,3 +181,40 @@ def test_scores_are_attached_to_the_trace_where_they_apply(
     }
     trace = next(body for kind, body in events if kind == "trace-create")
     assert trace["tags"] == ["eval", "factual", "abc1234"]
+
+
+def test_retrieval_only_scores_the_search_without_writing_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No model is called, so the run costs no quota; refusal fields stay empty."""
+    chunks = answered("x").chunks
+    monkeypatch.setattr(pipeline, "retrieve_context", AsyncMock(return_value=("q", chunks)))
+    generate = AsyncMock()
+    monkeypatch.setattr(pipeline, "answer_with_context", generate)
+
+    result = asyncio.run(
+        run_evals.evaluate_question(
+            AsyncMock(), DOCUMENT_ID, question(), SETTINGS, 5, True, retrieval_only=True
+        )
+    )
+
+    assert (result.retrieval_hit, result.retrieval_rank) == (True, 1)
+    assert result.refused is None
+    assert result.behaved_correctly is None
+    generate.assert_not_called()
+
+
+def test_top_k_and_eval_database_are_recorded_in_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(run_evals, "git_state", lambda: ("abc1234", False))
+    arguments = run_evals.parse_arguments(
+        ["--eval-db", "--chunk-tokens", "800", "--retrieval-only"]
+    )
+
+    report = run_evals.build_report([], SETTINGS, arguments, stopped=False)
+
+    assert report["run"]["database"] == "experiment"
+    assert report["run"]["chunk_tokens"] == 800
+    assert report["run"]["retrieval_only"] is True
+    assert report["run"]["judge_prompt_version"] is None

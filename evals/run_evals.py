@@ -24,10 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.db import session
 from app.db.models import Document, DocumentStatus
+from app.ingestion import chunker
 from app.llm import gateway
 from app.observability import tracing
 from app.rag import pipeline, prompts, retriever
-from evals import judge
+from evals import eval_database, judge
 from evals.golden import Category, GoldenQuestion, load_golden_set
 from evals.metrics import (
     QuestionResult,
@@ -87,8 +88,13 @@ async def evaluate_question(
     settings: Settings,
     top_k: int,
     use_judge: bool,
+    retrieval_only: bool = False,
 ) -> QuestionResult:
-    """Answer one golden question and score the answer."""
+    """Answer one golden question and score the answer.
+
+    With `retrieval_only`, no answer is written: only the search is scored. That is fast
+    and uses no quota, which suits experiments that only change the search.
+    """
     started_at = time.perf_counter()
     # One trace per question, tagged so a run's traces can be filtered in Langfuse.
     trace = tracing.start_trace(
@@ -97,6 +103,20 @@ async def evaluate_question(
         metadata={"id": question.id, "expected_answer": question.expected_answer},
         tags=["eval", question.category.value, git_state()[0]],
     )
+    if retrieval_only:
+        _, chunks = await pipeline.retrieve_context(
+            database, document_id, question.question, settings, top_k=top_k
+        )
+        score = retrieval_score(chunks, question.source_pages)
+        return QuestionResult(
+            id=question.id,
+            category=question.category,
+            question=question.question,
+            answer="",
+            retrieval_hit=score.hit,
+            retrieval_rank=score.rank,
+            seconds=round(time.perf_counter() - started_at, 2),
+        )
     answered = await pipeline.answer_with_context(
         database, document_id, question.question, settings, top_k
     )
@@ -140,7 +160,10 @@ def attach_scores(trace: tracing.Trace, result: QuestionResult) -> None:
 
 
 def build_report(
-    results: list[QuestionResult], settings: Settings, top_k: int, use_judge: bool, stopped: bool
+    results: list[QuestionResult],
+    settings: Settings,
+    arguments: argparse.Namespace,
+    stopped: bool,
 ) -> dict:
     """Combine the scores with everything needed to reproduce the run."""
     sha, dirty = git_state()
@@ -150,10 +173,18 @@ def build_report(
             "git_sha": sha,
             "uncommitted_changes": dirty,
             "answer_prompt_version": prompts.PROMPT_VERSION,
-            "judge_prompt_version": judge.JUDGE_PROMPT_VERSION if use_judge else None,
+            "judge_prompt_version": (
+                None if arguments.no_judge or arguments.retrieval_only
+                else judge.JUDGE_PROMPT_VERSION
+            ),
             "models": [model.name for model in gateway.available_models(settings)],
-            "top_k": top_k,
+            # What this run changed, so runs can be compared in a table later.
+            "label": arguments.label,
+            "top_k": arguments.top_k,
             "rerank_enabled": settings.rerank_enabled,
+            "chunk_tokens": arguments.chunk_tokens,
+            "database": "experiment" if arguments.eval_db else "main",
+            "retrieval_only": arguments.retrieval_only,
             # True if the models' daily limit ended the run early.
             "stopped_early": stopped,
         },
@@ -166,7 +197,8 @@ def save_report(report: dict, directory: Path = RESULTS_DIRECTORY) -> Path:
     """Write the report as JSON, named by time and commit, and return its path."""
     directory.mkdir(parents=True, exist_ok=True)
     stamp = report["run"]["started_at"].replace(":", "").replace("-", "")[:15]
-    path = directory / f"{stamp}-{report['run']['git_sha']}.json"
+    label = f"-{report['run']['label']}" if report["run"].get("label") else ""
+    path = directory / f"{stamp}-{report['run']['git_sha']}{label}.json"
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
 
@@ -179,13 +211,33 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--top-k", type=int, default=retriever.DEFAULT_TOP_K)
     parser.add_argument("--no-rerank", action="store_true", help="Skip the reranker.")
     parser.add_argument("--no-judge", action="store_true", help="Skip faithfulness and relevancy.")
+    parser.add_argument(
+        "--retrieval-only", action="store_true", help="Score only the search: no answers."
+    )
+    parser.add_argument("--label", help="A short name for this run, such as no-rerank.")
+    parser.add_argument(
+        "--chunk-tokens",
+        type=int,
+        default=chunker.MAX_TOKENS,
+        help="The chunk size the database was built with. Only recorded in the report.",
+    )
+    parser.add_argument(
+        "--eval-db", action="store_true", help="Use the experiment database (evals.build_eval_db)."
+    )
     return parser.parse_args(argv)
 
 
 async def run(arguments: argparse.Namespace) -> Path:
     """Evaluate the chosen questions one by one and save the report."""
+    if arguments.eval_db:
+        eval_database.use_eval_database()
     settings = get_settings().model_copy(update={"rerank_enabled": not arguments.no_rerank})
     questions = select_questions(load_golden_set(), arguments.category, arguments.limit)
+    if arguments.retrieval_only:
+        # A refusal question has no source page, so there is nothing to find.
+        questions = [
+            question for question in questions if question.category is not Category.SHOULD_REFUSE
+        ]
     results: list[QuestionResult] = []
     stopped = False
     async with AsyncSession(session.get_engine()) as database:
@@ -199,6 +251,7 @@ async def run(arguments: argparse.Namespace) -> Path:
                     settings,
                     arguments.top_k,
                     not arguments.no_judge,
+                    arguments.retrieval_only,
                 )
             except gateway.LLMQuotaExhaustedError:
                 # Every later question would fail too, and each try uses up quota.
@@ -212,8 +265,6 @@ async def run(arguments: argparse.Namespace) -> Path:
                     category=question.category,
                     question=question.question,
                     answer="",
-                    refused=False,
-                    behaved_correctly=False,
                     error=type(error).__name__,
                 )
             results.append(result)
@@ -223,7 +274,7 @@ async def run(arguments: argparse.Namespace) -> Path:
     await session.close_engine()
     # Traces are sent in the background; wait so none are lost when the script ends.
     tracing.flush()
-    report = build_report(results, settings, arguments.top_k, not arguments.no_judge, stopped)
+    report = build_report(results, settings, arguments, stopped)
     path = save_report(report)
     print(json.dumps(report["summary"], indent=2))
     print(f"Saved {path}")

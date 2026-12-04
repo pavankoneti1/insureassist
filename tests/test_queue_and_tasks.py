@@ -11,6 +11,7 @@ import pytest
 from celery.exceptions import Retry
 from kombu.exceptions import OperationalError
 
+from app.core.config import Settings
 from app.core.logging import JsonFormatter, request_id_var
 from app.db import session
 from app.ingestion import lifecycle, parser, queue, summaries, tasks, tokenizer
@@ -369,3 +370,20 @@ def test_engine_is_closed_even_when_the_sweep_crashes(monkeypatch: pytest.Monkey
         asyncio.run(tasks.process_sweep())
 
     close_engine.assert_awaited_once()
+
+
+def test_read_chunks_passes_the_chunk_size_to_the_chunker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chunk-size experiment relies on this; the default stays the chunker's own."""
+    chunk_pages = MagicMock(return_value=([], set()))
+    monkeypatch.setattr(tasks.chunker, "chunk_pages", chunk_pages)
+    monkeypatch.setattr(tasks.parser, "parse_pdf", MagicMock(return_value=[]))
+    monkeypatch.setattr(tasks.tokenizer, "load_token_counter", MagicMock(return_value=len))
+    settings = Settings(_env_file=None)
+
+    tasks.read_chunks("abc", settings, max_tokens=800)
+    tasks.read_chunks("abc", settings)
+
+    sizes = [call.args[2] for call in chunk_pages.call_args_list]
+    assert sizes == [800, tasks.chunker.MAX_TOKENS]

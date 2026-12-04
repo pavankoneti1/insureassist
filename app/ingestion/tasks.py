@@ -36,18 +36,26 @@ logger = logging.getLogger(__name__)
 
 
 def read_chunks(
-    file_hash: str, settings: Settings
+    file_hash: str, settings: Settings, max_tokens: int = chunker.MAX_TOKENS
 ) -> tuple[list[parser.Page], list[chunker.Chunk], set[str]]:
-    """Read the stored PDF and cut it into chunks."""
+    """Read the stored PDF and cut it into chunks of at most `max_tokens` tokens."""
     path = storage.pdf_path(settings.upload_dir, file_hash)
     pages = parser.parse_pdf(path, settings.max_pdf_pages)
     count_tokens = tokenizer.load_token_counter(settings.embedding_model_dir / "tokenizer.json")
-    chunks, removed_lines = chunker.chunk_pages(pages, count_tokens)
+    chunks, removed_lines = chunker.chunk_pages(pages, count_tokens, max_tokens)
     return pages, chunks, removed_lines
 
 
-async def ingest(database: AsyncSession, document_id: uuid.UUID, job_id: str) -> None:
-    """Claim a document, then read, chunk, embed and save it."""
+async def ingest(
+    database: AsyncSession,
+    document_id: uuid.UUID,
+    job_id: str,
+    max_tokens: int = chunker.MAX_TOKENS,
+) -> None:
+    """Claim a document, then read, chunk, embed and save it.
+
+    `max_tokens` is the chunk size. Only the chunk-size experiment changes it.
+    """
     details = {"document_id": str(document_id)}
     file_hash = await lifecycle.claim_document(database, document_id, job_id)
     if file_hash is None:
@@ -59,7 +67,7 @@ async def ingest(database: AsyncSession, document_id: uuid.UUID, job_id: str) ->
     # The work below is CPU-heavy and blocking, which is fine here: a worker process
     # handles one job at a time.
     try:
-        pages, chunks, removed_lines = read_chunks(file_hash, settings)
+        pages, chunks, removed_lines = read_chunks(file_hash, settings, max_tokens)
     except parser.UnreadablePdfError as error:
         # Retrying cannot fix the file, so the document is failed with the reason.
         await lifecycle.mark_failed(database, document_id, str(error))

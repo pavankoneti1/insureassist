@@ -91,3 +91,16 @@ def test_summary_of_an_empty_run_has_no_averages() -> None:
 
     assert summary["questions"] == 0
     assert summary["faithfulness"] is None
+
+
+def test_a_retrieval_only_run_has_no_refusal_numbers() -> None:
+    """Without answers there is nothing to count as refused: None, never a misleading 0."""
+    results = [
+        result(refused=None, behaved_correctly=None, retrieval_hit=True, retrieval_rank=1),
+    ]
+
+    summary = metrics.summarise(results)
+
+    assert summary["retrieval_hit_rate"] == 1.0
+    assert summary["false_refusal_rate"] is None
+    assert summary["refusal_accuracy"] is None

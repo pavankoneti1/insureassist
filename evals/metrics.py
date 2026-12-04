@@ -33,14 +33,15 @@ class QuestionResult(BaseModel):
     category: Category
     question: str
     answer: str
-    refused: bool
+    # None in a retrieval-only run, where no answer was written.
+    refused: bool | None = None
     # None where the metric does not apply: refusals have no source page to find.
     retrieval_hit: bool | None = None
     retrieval_rank: int | None = None
     faithfulness: float | None = None
     relevancy: float | None = None
     # True when the bot did what the category asks: refused a refusal, answered the rest.
-    behaved_correctly: bool
+    behaved_correctly: bool | None = None
     error: str | None = None
     seconds: float = 0.0
 
@@ -105,7 +106,11 @@ def summarise(results: list[QuestionResult]) -> dict[str, float | int | None]:
             [result.relevancy for result in answerable if result.relevancy is not None]
         ),
         # Of the questions that must be refused, how many were.
-        "refusal_accuracy": mean([float(result.refused) for result in refusals]),
+        "refusal_accuracy": mean(
+            [float(result.refused) for result in refusals if result.refused is not None]
+        ),
         # Of the questions that have an answer, how many were wrongly refused.
-        "false_refusal_rate": mean([float(result.refused) for result in answerable]),
+        "false_refusal_rate": mean(
+            [float(result.refused) for result in answerable if result.refused is not None]
+        ),
     }
