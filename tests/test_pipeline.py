@@ -236,3 +236,37 @@ def test_command_reports_a_model_failure_cleanly(
 
     assert stopped.value.code == 1
     assert "Try again." in capsys.readouterr().err
+
+
+def test_answer_with_context_returns_the_text_the_excerpts_and_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The evaluation runner needs the excerpts, so they come back with the answer."""
+    retrieve, _model = fake_services(monkeypatch, CHUNKS, ["It is 24 months ", "[1]."])
+
+    answered = asyncio.run(
+        pipeline.answer_with_context(
+            AsyncMock(), DOCUMENT_ID, " Waiting period? ", Settings(_env_file=None), top_k=8
+        )
+    )
+
+    assert answered.answer == "It is 24 months [1]."
+    assert answered.chunks == CHUNKS
+    assert [citation.number for citation in answered.check.citations] == [1]
+    assert retrieve.await_args.args[-1] == 8
+    assert retrieve.await_args.args[2] == "Waiting period?"
+
+
+def test_answer_with_context_does_not_call_the_model_without_excerpts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No excerpts means the agreed "not found" reply, as in the streamed pipeline."""
+    _retrieve, model = fake_services(monkeypatch, [], ["never used"])
+
+    answered = asyncio.run(
+        pipeline.answer_with_context(AsyncMock(), DOCUMENT_ID, "q", Settings(_env_file=None))
+    )
+
+    assert answered.answer == prompts.NOT_FOUND_REPLY
+    assert answered.check.not_found
+    model.assert_not_called()

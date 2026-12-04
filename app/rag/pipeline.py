@@ -92,6 +92,39 @@ def check_answer(answer: str, chunks: list[retriever.RetrievedChunk]) -> AnswerC
     return AnswerCheck(citations, invalid, not_found, warning)
 
 
+async def retrieve_context(
+    database: AsyncSession,
+    document_id: uuid.UUID,
+    question: str,
+    settings: Settings,
+    turns: list[Turn] | None = None,
+    top_k: int = retriever.DEFAULT_TOP_K,
+) -> tuple[str, list[retriever.RetrievedChunk]]:
+    """Clean the question, complete it from earlier turns, and find its excerpts.
+
+    Returns the standalone question and the excerpts. Raises ValueError for a bad question.
+    """
+    question = retriever.clean_question(question)
+    standalone = await rewriter.rewrite_question(question, turns or [], settings)
+    chunks = await retriever.retrieve(database, document_id, standalone, settings, top_k)
+    # Return the database connection now: the model may take many seconds to reply.
+    await database.commit()
+    return standalone, chunks
+
+
+async def generate_reply(
+    standalone: str, chunks: list[retriever.RetrievedChunk], settings: Settings
+) -> AsyncIterator[str]:
+    """Yield the answer text piece by piece, written only from the excerpts."""
+    if chunks:
+        messages = prompts.build_messages(standalone, chunks)
+        async for text in gateway.stream_reply(messages, settings):
+            yield text
+    else:
+        # Without excerpts the model could only guess, so it is not asked.
+        yield prompts.NOT_FOUND_REPLY
+
+
 async def stream_answer(
     database: AsyncSession,
     document_id: uuid.UUID,
@@ -105,21 +138,12 @@ async def stream_answer(
     question, and the gateway's errors if the model fails.
     """
     question = retriever.clean_question(question)
-    standalone = await rewriter.rewrite_question(question, turns or [], settings)
-    chunks = await retriever.retrieve(database, document_id, standalone, settings)
-    # Return the database connection now: the model may take many seconds to reply.
-    await database.commit()
+    standalone, chunks = await retrieve_context(database, document_id, question, settings, turns)
 
     pieces: list[str] = []
-    if chunks:
-        messages = prompts.build_messages(standalone, chunks)
-        async for text in gateway.stream_reply(messages, settings):
-            pieces.append(text)
-            yield text
-    else:
-        # Without excerpts the model could only guess, so it is not asked.
-        pieces.append(prompts.NOT_FOUND_REPLY)
-        yield prompts.NOT_FOUND_REPLY
+    async for text in generate_reply(standalone, chunks, settings):
+        pieces.append(text)
+        yield text
 
     result = check_answer("".join(pieces), chunks)
     # Numbers only, so the log shows what happened without storing questions or answers.
@@ -136,3 +160,30 @@ async def stream_answer(
         },
     )
     yield result
+
+
+@dataclass(frozen=True)
+class AnsweredQuestion:
+    """A finished answer together with the excerpts it was written from."""
+
+    answer: str
+    chunks: list[retriever.RetrievedChunk]
+    check: AnswerCheck
+
+
+async def answer_with_context(
+    database: AsyncSession,
+    document_id: uuid.UUID,
+    question: str,
+    settings: Settings,
+    top_k: int = retriever.DEFAULT_TOP_K,
+) -> AnsweredQuestion:
+    """Answer one stand-alone question without streaming and return what it was based on.
+
+    Used by the evaluation runner, which must score the excerpts as well as the answer.
+    """
+    standalone, chunks = await retrieve_context(
+        database, document_id, question, settings, top_k=top_k
+    )
+    answer = "".join([text async for text in generate_reply(standalone, chunks, settings)])
+    return AnsweredQuestion(answer, chunks, check_answer(answer, chunks))

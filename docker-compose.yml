@@ -51,6 +51,8 @@ services:
     volumes:
       - ./app:/code/app:ro
       - ./worker:/code/worker:ro
+      # The evaluation runner runs here, where the search models are. Results are written back.
+      - ./evals:/code/evals
       # Uploaded PDFs, shared with the worker.
       - uploads:/code/data/uploads
     depends_on:
