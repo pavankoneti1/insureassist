@@ -1,4 +1,5 @@
 """FastAPI entry point.  Run:  uvicorn app.main:app --reload"""
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,12 +10,15 @@ from app.core import redis_client
 from app.core.config import get_settings
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db import session
+from app.observability import tracing
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Close database and Redis connections cleanly when the app stops."""
     yield
+    # Sending traces is blocking network work, so it runs in a thread.
+    await asyncio.to_thread(tracing.flush)
     await session.close_engine()
     await redis_client.close_redis()
 

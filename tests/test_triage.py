@@ -5,6 +5,7 @@ import json
 import logging
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -367,17 +368,66 @@ def test_triage_claim_binds_the_tools_to_one_document(monkeypatch: pytest.Monkey
     """The document comes from the caller, never from the model."""
     captured: dict[str, object] = {}
 
-    async def fake_run_agent(tools: PolicyTools, incident: str, settings: Settings) -> str:
+    finished = triage.TriageResult(
+        decision=triage.Decision.NEEDS_REVIEW,
+        reasoning="r",
+        cited_clauses=[],
+        tool_calls=[],
+        steps_used=2,
+    )
+
+    async def fake_run_agent(
+        tools: PolicyTools, incident: str, settings: Settings
+    ) -> triage.TriageResult:
         """Capture what the loop would run with."""
         captured.update(tools=tools, incident=incident)
-        return "done"
+        return finished
 
     monkeypatch.setattr(triage, "run_agent", fake_run_agent)
     document_id, database = uuid.uuid4(), object()
 
     result = asyncio.run(triage.triage_claim(database, document_id, INCIDENT, SETTINGS))
 
-    assert result == "done"
+    assert result is finished
     assert isinstance(captured["tools"], PolicyTools)
     assert captured["tools"].document_id == document_id
     assert captured["tools"].database is database
+
+
+def test_a_triage_leaves_a_trace_with_its_decision_and_tool_spans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The trace shows the decision, and each tool the agent ran as a timed span."""
+    from app.observability import tracing
+
+    events: list[tuple[str, dict]] = []
+    collector = SimpleNamespace(add=lambda kind, body: events.append((kind, body)))
+    tracing.set_sender_for_tests(collector)
+    try:
+        replies = [
+            gateway.AssistantTurn(None, [gateway.ToolCall("1", "list_exclusions", "{}")], "m"),
+            gateway.AssistantTurn(
+                '{"decision": "needs_review", "reasoning": "unclear", "cited_clauses": []}',
+                [],
+                "m",
+            ),
+        ]
+        monkeypatch.setattr(
+            triage.gateway, "complete_with_tools", AsyncMock(side_effect=replies)
+        )
+        tools = SimpleNamespace(
+            shown={}, run=AsyncMock(return_value=ToolResult('{"ok": true}', ok=True))
+        )
+        monkeypatch.setattr(triage, "PolicyTools", lambda *_: tools)
+
+        asyncio.run(triage.triage_claim(object(), uuid.uuid4(), INCIDENT, SETTINGS))
+    finally:
+        tracing.set_sender_for_tests(None)
+        tracing._current.set(None)
+
+    span = next(body for kind, body in events if kind == "span-create")
+    assert span["name"] == "tool:list_exclusions"
+    assert span["output"] == {"ok": True, "characters": len('{"ok": true}')}
+    finish = [body for kind, body in events if kind == "trace-create"][-1]
+    assert finish["output"] == "needs_review"
+    assert finish["metadata"]["steps_used"] == 2

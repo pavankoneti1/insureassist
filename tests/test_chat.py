@@ -177,3 +177,43 @@ def test_only_ready_documents_can_be_asked(
 def test_invalid_requests_are_rejected(changes: dict) -> None:
     """Validation happens before anything else."""
     assert ask(client(), **changes).status_code == 422
+
+
+@pytest.fixture
+def trace_events():
+    """Collect the trace events a request produces."""
+    from types import SimpleNamespace
+
+    from app.observability import tracing
+
+    collected: list[tuple[str, dict]] = []
+    collector = SimpleNamespace(add=lambda kind, body: collected.append((kind, body)))
+    tracing.set_sender_for_tests(collector)
+    yield collected
+    tracing.set_sender_for_tests(None)
+    tracing._current.set(None)
+
+
+def test_an_answer_leaves_a_trace_with_the_question_answer_and_citations(
+    monkeypatch: pytest.MonkeyPatch, trace_events: list
+) -> None:
+    fake_pipeline(monkeypatch, "24 months ", "[1].", GOOD)
+
+    ask(client())
+
+    traces = [body for kind, body in trace_events if kind == "trace-create"]
+    assert traces[0]["name"] == "chat"
+    assert traces[0]["input"] == "Waiting period?"
+    assert traces[-1]["output"] == "24 months [1]."
+    assert traces[-1]["metadata"] == {"cited": [1], "not_found": False, "warning": None}
+
+
+def test_a_failed_answer_is_traced_with_the_error_type(
+    monkeypatch: pytest.MonkeyPatch, trace_events: list
+) -> None:
+    fake_pipeline(monkeypatch, "partial ", gateway.LLMInterruptedError("cut"))
+
+    ask(client())
+
+    last = [body for kind, body in trace_events if kind == "trace-create"][-1]
+    assert last["metadata"] == {"error": "LLMInterruptedError", "partial": True}

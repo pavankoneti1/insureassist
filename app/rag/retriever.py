@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.models import Chunk, Document, DocumentStatus
+from app.observability import tracing
 from app.rag import embeddings, reranker
 
 DEFAULT_TOP_K = 5
@@ -130,6 +131,18 @@ def fuse_rankings(
     return [replace(chunks[index], score=points[index]) for index in best]
 
 
+def chunk_summary(chunks: list[RetrievedChunk]) -> list[dict]:
+    """Describe search results for a trace: which chunks, on which pages, with what score."""
+    return [
+        {
+            "chunk": chunk.chunk_index,
+            "pages": f"{chunk.page_start}-{chunk.page_end}",
+            "score": round(chunk.score, 4),
+        }
+        for chunk in chunks
+    ]
+
+
 async def rerank(
     question: str, candidates: list[RetrievedChunk], top_k: int, settings: Settings
 ) -> list[RetrievedChunk]:
@@ -137,6 +150,18 @@ async def rerank(
 
     If the reranker is switched off or fails, the merged order is kept.
     """
+    with tracing.current_trace().span(
+        "rerank", {"candidates": len(candidates), "enabled": settings.rerank_enabled}
+    ) as span:
+        kept = await rerank_candidates(question, candidates, top_k, settings)
+        span.output = chunk_summary(kept)
+    return kept
+
+
+async def rerank_candidates(
+    question: str, candidates: list[RetrievedChunk], top_k: int, settings: Settings
+) -> list[RetrievedChunk]:
+    """Do the reranking itself; see `rerank`."""
     if not settings.rerank_enabled or not candidates:
         return candidates[:top_k]
     passages = [
@@ -177,11 +202,19 @@ async def retrieve(
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}.")
     # Model work uses the CPU, so it runs in a thread to keep other requests moving.
-    query_vector = await asyncio.to_thread(
-        embeddings.embed_query, question, settings.embedding_model_dir
-    )
+    trace = tracing.current_trace()
+    with trace.span("embed_query", {"top_k": top_k}):
+        query_vector = await asyncio.to_thread(
+            embeddings.embed_query, question, settings.embedding_model_dir
+        )
     # One session runs one query at a time, so the two searches are sequential.
-    by_meaning = await search_by_vector(database, document_id, query_vector, CANDIDATES)
-    by_words = await search_by_keywords(database, document_id, question, CANDIDATES)
-    merged = fuse_rankings([by_meaning, by_words], CANDIDATES)
+    with trace.span("vector_search") as span:
+        by_meaning = await search_by_vector(database, document_id, query_vector, CANDIDATES)
+        span.output = chunk_summary(by_meaning)
+    with trace.span("keyword_search") as span:
+        by_words = await search_by_keywords(database, document_id, question, CANDIDATES)
+        span.output = chunk_summary(by_words)
+    with trace.span("fuse_rankings") as span:
+        merged = fuse_rankings([by_meaning, by_words], CANDIDATES)
+        span.output = chunk_summary(merged)
     return await rerank(question, merged, top_k, settings)

@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     llm_timeout_seconds: PositiveFloat = 30
 
+    # Langfuse records a trace of each request. Tracing is off unless both keys are set.
+    langfuse_host: str = "http://localhost:3000"
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    # Traces hold questions, excerpts and answers. Turn this off to keep only timings and counts.
+    trace_capture_text: bool = True
+
     # Where the chat screen finds the API.
     api_url: str = "http://localhost:8000"
 

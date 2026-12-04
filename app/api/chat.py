@@ -21,6 +21,7 @@ from app.core.logging import request_id_var
 from app.db import session
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
+from app.observability import tracing
 from app.rag import history, pipeline
 from app.rag.retriever import MAX_QUESTION_CHARACTERS
 
@@ -49,6 +50,12 @@ async def stream_events(
 ) -> AsyncIterator[str]:
     """Produce the events for one answer and remember the turn if it succeeded."""
     yield format_event("session", {"session_id": str(session_id)})
+    trace = tracing.start_trace(
+        "chat",
+        request.question.strip(),
+        session_id=str(session_id),
+        metadata={"document_id": str(request.document_id), "request_id": request_id_var.get()},
+    )
     turns = await history.load_turns(session_id, request.document_id)
     pieces: list[str] = []
     try:
@@ -62,12 +69,21 @@ async def stream_events(
                     yield format_event("token", {"text": item})
                     continue
                 yield format_event("sources", asdict(item))
+                trace.finish(
+                    "".join(pieces),
+                    {
+                        "cited": [citation.number for citation in item.citations],
+                        "not_found": item.not_found,
+                        "warning": item.warning,
+                    },
+                )
                 # An unverified answer must not shape the next question.
                 if item.warning is None:
                     turn = history.Turn(request.question.strip(), "".join(pieces))
                     await history.save_turn(session_id, request.document_id, turn)
     # The response has already started, so failures are reported as an event.
     except Exception as error:
+        trace.finish(metadata={"error": type(error).__name__, "partial": bool(pieces)})
         if isinstance(error, (gateway.LLMUnavailableError, gateway.LLMInterruptedError)):
             message = str(error)
         else:

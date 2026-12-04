@@ -524,3 +524,82 @@ def test_json_reply_can_ask_for_a_bigger_output_limit(monkeypatch: pytest.Monkey
 
     asyncio.run(gateway.complete_json(MESSAGES, make_settings(), Verdict))
     assert completion.await_args.kwargs["max_tokens"] == gateway.MAX_OUTPUT_TOKENS
+
+
+class RecordingSender:
+    """Collects trace events instead of sending them."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+
+    def add(self, event_type: str, body: dict) -> None:
+        self.events.append((event_type, body))
+
+
+@pytest.fixture
+def recorded_trace():
+    """An active trace whose events are collected."""
+    from app.observability import tracing
+
+    sender = RecordingSender()
+    tracing.set_sender_for_tests(sender)
+    tracing.start_trace("test")
+    yield sender
+    tracing.set_sender_for_tests(None)
+    tracing._current.set(None)
+
+
+def test_a_streamed_reply_is_recorded_as_a_generation(
+    monkeypatch: pytest.MonkeyPatch, recorded_trace: RecordingSender
+) -> None:
+    """The trace shows the model, the full text, the token counts and the finish reason."""
+    fake_provider(
+        monkeypatch, stream(piece("The "), piece("answer"), piece(finish="stop"), usage_only())
+    )
+    monkeypatch.setattr(gateway.litellm, "cost_per_token", lambda **_: (0.001, 0.002))
+
+    collect(make_settings())
+
+    generation = next(b for kind, b in recorded_trace.events if kind == "generation-create")
+    assert generation["model"] == "primary"
+    assert generation["output"] == "The answer"
+    assert generation["usage"] == {
+        "unit": "TOKENS", "input": 12, "output": 3, "total": 15, "totalCost": pytest.approx(0.003)
+    }
+    assert generation["metadata"] == {"finish_reason": "stop"}
+
+
+def test_a_whole_reply_records_its_tool_calls(
+    monkeypatch: pytest.MonkeyPatch, recorded_trace: RecordingSender
+) -> None:
+    """An agent step that only asks for a tool still shows up in the trace."""
+    call = SimpleNamespace(
+        id="1", function=SimpleNamespace(name="search_policy", arguments='{"query": "x"}')
+    )
+    reply = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(content=None, tool_calls=[call]),
+            )
+        ],
+        usage=None,
+    )
+    fake_provider(monkeypatch, reply)
+
+    asyncio.run(gateway.complete_with_tools(MESSAGES, [{"type": "function"}], make_settings()))
+
+    generation = next(b for kind, b in recorded_trace.events if kind == "generation-create")
+    assert generation["output"]["tool_calls"] == [
+        {"name": "search_policy", "arguments": '{"query": "x"}'}
+    ]
+
+
+def test_an_unpriced_model_does_not_break_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unknown(**_: object) -> tuple[float, float]:
+        raise ValueError("model not found")
+
+    monkeypatch.setattr(gateway.litellm, "cost_per_token", unknown)
+
+    assert gateway.estimate_cost("mystery", 10, 5) is None
+    assert gateway.estimate_cost("mystery", None, 5) is None

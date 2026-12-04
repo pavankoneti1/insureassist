@@ -4,12 +4,14 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, TypeVar
 
 import litellm
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.observability import tracing
 
 # Low randomness: policy answers should be factual and repeatable.
 TEMPERATURE = 0.1
@@ -124,6 +126,7 @@ async def stream_model(
 ) -> AsyncIterator[str]:
     """Yield one model's reply piece by piece and log how it went."""
     started_at = time.perf_counter()
+    started_wall = tracing.now()
     response = await asyncio.wait_for(
         litellm.acompletion(
             model=model.name,
@@ -142,6 +145,7 @@ async def stream_model(
     )
     usage = None
     finish_reason = None
+    written: list[str] = []
     pieces = aiter(response)
     while True:
         try:
@@ -154,9 +158,11 @@ async def stream_model(
             continue
         finish_reason = chunk.choices[0].finish_reason or finish_reason
         if text := chunk.choices[0].delta.content:
+            written.append(text)
             yield text
 
     log_reply_finished(model, started_at, usage, finish_reason)
+    trace_generation(model, messages, "".join(written), started_wall, usage, finish_reason)
     if finish_reason not in COMPLETE_FINISH_REASONS:
         raise LLMInterruptedError(f"The reply was cut off ({finish_reason}).")
 
@@ -174,6 +180,49 @@ def log_reply_finished(
             "completion_tokens": getattr(usage, "completion_tokens", None),
             "finish_reason": finish_reason,
         },
+    )
+
+
+def estimate_cost(
+    model_name: str, prompt_tokens: int | None, completion_tokens: int | None
+) -> float | None:
+    """Return the list-price cost of a call in US dollars, or None if the price is unknown.
+
+    The free tiers charge nothing; this is what the same call would cost on a paid plan.
+    """
+    if prompt_tokens is None or completion_tokens is None:
+        return None
+    try:
+        prompt_cost, completion_cost = litellm.cost_per_token(
+            model=model_name, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
+        )
+    except Exception:  # noqa: BLE001 - an unpriced model must not break a call
+        return None
+    return prompt_cost + completion_cost
+
+
+def trace_generation(
+    model: ModelChoice,
+    messages: Messages,
+    output: Any,
+    started_at: datetime,
+    usage: object,
+    finish_reason: str | None,
+) -> None:
+    """Record one model call in the current trace: model, tokens, cost, latency."""
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    tracing.current_trace().generation(
+        "llm_call",
+        model.name,
+        messages,
+        output,
+        started_at,
+        tracing.now(),
+        prompt_tokens,
+        completion_tokens,
+        estimate_cost(model.name, prompt_tokens, completion_tokens),
+        {"finish_reason": finish_reason},
     )
 
 
@@ -234,6 +283,15 @@ async def first_successful_reply(
     raise unavailable_error(failed_on_quota)
 
 
+def describe_reply(choice: Any) -> dict[str, Any]:
+    """Summarise a model reply for a trace: its text and the tools it asked for."""
+    calls = [
+        {"name": call.function.name, "arguments": call.function.arguments}
+        for call in choice.message.tool_calls or []
+    ]
+    return {"content": choice.message.content, "tool_calls": calls}
+
+
 async def request_whole_reply(
     model: ModelChoice,
     messages: Messages,
@@ -243,6 +301,7 @@ async def request_whole_reply(
 ) -> Any:
     """Call one model without streaming and return its first choice, or None if unusable."""
     started_at = time.perf_counter()
+    started_wall = tracing.now()
     response = await asyncio.wait_for(
         litellm.acompletion(
             model=model.name,
@@ -258,7 +317,11 @@ async def request_whole_reply(
         timeout,
     )
     choice = response.choices[0]
-    log_reply_finished(model, started_at, getattr(response, "usage", None), choice.finish_reason)
+    usage = getattr(response, "usage", None)
+    log_reply_finished(model, started_at, usage, choice.finish_reason)
+    trace_generation(
+        model, messages, describe_reply(choice), started_wall, usage, choice.finish_reason
+    )
     # A reply cut off by the length limit would be half a JSON text or half a decision.
     if choice.finish_reason not in (*COMPLETE_FINISH_REASONS, "tool_calls"):
         return None

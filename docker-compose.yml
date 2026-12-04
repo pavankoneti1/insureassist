@@ -17,6 +17,13 @@ x-app: &app
 # Inside the Docker network, services are reached by name, not localhost.
 x-database-url: &database-url postgresql+asyncpg://insure:${POSTGRES_PASSWORD}@postgres:5432/insureassist
 
+# Where the API and worker send traces. Empty keys switch tracing off.
+x-tracing: &tracing
+  LANGFUSE_HOST: http://langfuse:3000
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  TRACE_CAPTURE_TEXT: ${TRACE_CAPTURE_TEXT:-}
+
 services:
   # Applies pending database migrations once, then exits. The API starts only if it succeeds.
   migrate:
@@ -43,6 +50,7 @@ services:
       PRIMARY_MODEL: ${PRIMARY_MODEL:-}
       FALLBACK_MODEL: ${FALLBACK_MODEL:-}
       RERANK_ENABLED: ${RERANK_ENABLED:-}
+      <<: *tracing
       # File change events do not cross from Windows into containers, so poll instead.
       WATCHFILES_FORCE_POLLING: "true"
     ports:
@@ -80,6 +88,7 @@ services:
       PRIMARY_MODEL: ${PRIMARY_MODEL:-}
       FALLBACK_MODEL: ${FALLBACK_MODEL:-}
       RERANK_ENABLED: ${RERANK_ENABLED:-}
+      <<: *tracing
     volumes:
       - ./app:/code/app:ro
       - ./worker:/code/worker:ro
@@ -135,7 +144,52 @@ services:
       timeout: 3s
       retries: 10
 
+  # Langfuse shows traces: what each request did, step by step. Version 2 needs only Postgres.
+  # Open http://localhost:3000 and sign in with the LANGFUSE_ADMIN_* values from .env.
+  langfuse:
+    image: langfuse/langfuse:2
+    environment:
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_DB_PASSWORD:?Set LANGFUSE_DB_PASSWORD in .env}@langfuse-db:5432/langfuse
+      NEXTAUTH_URL: http://localhost:${LANGFUSE_PORT:-3000}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?Set LANGFUSE_NEXTAUTH_SECRET in .env}
+      SALT: ${LANGFUSE_SALT:?Set LANGFUSE_SALT in .env}
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+      # Creates the account, project and API keys on first start, so nothing is clicked by hand.
+      LANGFUSE_INIT_ORG_ID: insureassist
+      LANGFUSE_INIT_ORG_NAME: InsureAssist
+      LANGFUSE_INIT_PROJECT_ID: insureassist-local
+      LANGFUSE_INIT_PROJECT_NAME: insureassist-local
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:?Set LANGFUSE_PUBLIC_KEY in .env}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:?Set LANGFUSE_SECRET_KEY in .env}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_ADMIN_EMAIL:-admin@insureassist.local}
+      LANGFUSE_INIT_USER_NAME: admin
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_ADMIN_PASSWORD:?Set LANGFUSE_ADMIN_PASSWORD in .env}
+      # Nobody else can sign up on this local copy.
+      AUTH_DISABLE_SIGNUP: "true"
+    ports:
+      - "127.0.0.1:${LANGFUSE_PORT:-3000}:3000"
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+
+  # Langfuse's own database, kept apart from the application's data.
+  langfuse-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:?Set LANGFUSE_DB_PASSWORD in .env}
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   # Database files survive "docker compose down".
   postgres_data:
+  langfuse_data:
   uploads:

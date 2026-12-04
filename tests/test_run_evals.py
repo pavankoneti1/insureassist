@@ -146,3 +146,33 @@ def test_git_state_can_be_passed_in_where_there_is_no_git(monkeypatch: pytest.Mo
     monkeypatch.setenv("EVAL_GIT_DIRTY", "1")
 
     assert run_evals.git_state() == ("deadbee", True)
+
+
+def test_scores_are_attached_to_the_trace_where_they_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Metrics that do not apply (None) are not sent as zeros."""
+    from types import SimpleNamespace
+
+    from app.observability import tracing
+
+    events: list[tuple[str, dict]] = []
+    collector = SimpleNamespace(add=lambda kind, body: events.append((kind, body)))
+    tracing.set_sender_for_tests(collector)
+    monkeypatch.setattr(run_evals, "git_state", lambda: ("abc1234", False))
+    fake_pipeline(monkeypatch, answered("It is 24 months [1]."))
+    try:
+        evaluate(question())
+    finally:
+        tracing.set_sender_for_tests(None)
+        tracing._current.set(None)
+
+    scores = {body["name"]: body["value"] for kind, body in events if kind == "score-create"}
+    assert scores == {
+        "behaved_correctly": 1.0,
+        "retrieval_hit": 1.0,
+        "faithfulness": 1.0,
+        "relevancy": 0.5,
+    }
+    trace = next(body for kind, body in events if kind == "trace-create")
+    assert trace["tags"] == ["eval", "factual", "abc1234"]

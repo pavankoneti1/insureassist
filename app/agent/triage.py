@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.tools import TOOL_DEFINITIONS, Clause, PolicyTools, ToolResult
 from app.core.config import Settings
 from app.llm import gateway
+from app.observability import tracing
 from app.rag import prompts
 from app.rag.prompts import format_pages
 
@@ -197,7 +198,11 @@ async def run_agent(tools: ToolBox, incident: str, settings: Settings) -> Triage
         if turn.tool_calls and not is_last_step:
             for position, call in enumerate(turn.tool_calls):
                 if position < MAX_TOOL_CALLS_PER_STEP:
-                    result = await tools.run(call.name, call.arguments)
+                    with tracing.current_trace().span(
+                        f"tool:{call.name}", {"arguments": call.arguments, "step": step}
+                    ) as span:
+                        result = await tools.run(call.name, call.arguments)
+                        span.output = {"ok": result.ok, "characters": len(result.content)}
                 else:
                     # Every call needs a reply, or the next request is malformed.
                     result = ToolResult(json.dumps({"error": TOO_MANY_CALLS_MESSAGE}), ok=False)
@@ -244,4 +249,17 @@ async def triage_claim(
     database: AsyncSession, document_id: uuid.UUID, incident: str, settings: Settings
 ) -> TriageResult:
     """Triage one incident against one policy document."""
-    return await run_agent(PolicyTools(database, document_id, settings), incident, settings)
+    trace = tracing.start_trace(
+        "triage", incident, metadata={"document_id": str(document_id)}
+    )
+    result = await run_agent(PolicyTools(database, document_id, settings), incident, settings)
+    trace.finish(
+        result.decision,
+        {
+            "steps_used": result.steps_used,
+            "tool_calls": len(result.tool_calls),
+            "cited": [clause.id for clause in result.cited_clauses],
+            "warning": result.warning,
+        },
+    )
+    return result

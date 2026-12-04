@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.llm import gateway
+from app.observability import tracing
 from app.rag import prompts, retriever, rewriter
 from app.rag.history import Turn
 
@@ -105,7 +106,11 @@ async def retrieve_context(
     Returns the standalone question and the excerpts. Raises ValueError for a bad question.
     """
     question = retriever.clean_question(question)
-    standalone = await rewriter.rewrite_question(question, turns or [], settings)
+    with tracing.current_trace().span(
+        "rewrite_question", {"question": question, "earlier_turns": len(turns or [])}
+    ) as span:
+        standalone = await rewriter.rewrite_question(question, turns or [], settings)
+        span.output = {"standalone": standalone, "changed": standalone != question}
     chunks = await retriever.retrieve(database, document_id, standalone, settings, top_k)
     # Return the database connection now: the model may take many seconds to reply.
     await database.commit()

@@ -25,6 +25,7 @@ from app.core.config import Settings, get_settings
 from app.db import session
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
+from app.observability import tracing
 from app.rag import pipeline, prompts, retriever
 from evals import judge
 from evals.golden import Category, GoldenQuestion, load_golden_set
@@ -89,6 +90,13 @@ async def evaluate_question(
 ) -> QuestionResult:
     """Answer one golden question and score the answer."""
     started_at = time.perf_counter()
+    # One trace per question, tagged so a run's traces can be filtered in Langfuse.
+    trace = tracing.start_trace(
+        "eval_question",
+        question.question,
+        metadata={"id": question.id, "expected_answer": question.expected_answer},
+        tags=["eval", question.category.value, git_state()[0]],
+    )
     answered = await pipeline.answer_with_context(
         database, document_id, question.question, settings, top_k
     )
@@ -113,7 +121,22 @@ async def evaluate_question(
                 question.question, answered.answer, settings
             )
     result.seconds = round(time.perf_counter() - started_at, 2)
+    trace.finish(answered.answer, {"refused": refused})
+    attach_scores(trace, result)
     return result
+
+
+def attach_scores(trace: tracing.Trace, result: QuestionResult) -> None:
+    """Put the scores on the trace, so a low score links straight to what went wrong."""
+    scores = {
+        "behaved_correctly": float(result.behaved_correctly),
+        "retrieval_hit": None if result.retrieval_hit is None else float(result.retrieval_hit),
+        "faithfulness": result.faithfulness,
+        "relevancy": result.relevancy,
+    }
+    for name, value in scores.items():
+        if value is not None:
+            trace.score(name, value)
 
 
 def build_report(
@@ -198,6 +221,8 @@ async def run(arguments: argparse.Namespace) -> Path:
                   f"hit={result.retrieval_hit} refused={result.refused} "
                   f"faith={result.faithfulness} rel={result.relevancy} err={result.error}")
     await session.close_engine()
+    # Traces are sent in the background; wait so none are lost when the script ends.
+    tracing.flush()
     report = build_report(results, settings, arguments.top_k, not arguments.no_judge, stopped)
     path = save_report(report)
     print(json.dumps(report["summary"], indent=2))
