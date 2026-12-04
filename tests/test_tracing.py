@@ -145,7 +145,9 @@ def test_tracing_is_off_unless_both_keys_are_set() -> None:
     tracing.set_sender_for_tests(None)
     tracing._sender_ready = False
 
-    only_public = Settings(_env_file=None, langfuse_public_key="pk")
+    only_public = Settings(
+        _env_file=None, langfuse_public_key="pk", langfuse_secret_key=None
+    )
 
     assert tracing.get_sender(only_public) is None
     tracing.set_sender_for_tests(None)
