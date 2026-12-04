@@ -11,7 +11,7 @@ from app.db import session
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
 from app.main import create_app
-from app.rag.prompts import MAX_INCIDENT_CHARACTERS
+from app.rag.prompts import MAX_INCIDENT_CHARACTERS, TRIAGE_PROMPT_VERSION
 
 DOCUMENT_ID = uuid.uuid4()
 INCIDENT = "Policy is 30 months old and I need cataract surgery."
@@ -70,7 +70,7 @@ def test_a_ready_policy_gets_the_agents_opinion(agent: AsyncMock) -> None:
         "ok": True,
     }
     assert body["steps_used"] == 2
-    assert body["prompt_version"] == "v1"
+    assert body["prompt_version"] == TRIAGE_PROMPT_VERSION
     arguments = agent.await_args.args
     assert arguments[0] is database
     assert arguments[1] == DOCUMENT_ID
