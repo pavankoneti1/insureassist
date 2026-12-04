@@ -181,10 +181,10 @@ Seven phases over about 6 weeks of evenings (\~10–12 hrs/week). Each phase end
 
 ### Phase 4 – Extraction and claims triage agent (Week 3)
 
-- [ ] Extraction: LLM fills a Pydantic `PolicySummary` schema (policy no., insurer, sum insured, waiting periods, exclusions); validate and retry on bad JSON
-- [ ] Tools: `search_policy(query)`, `get_policy_summary(policy_id)`, `check_waiting_period(policy_id, condition, months_since_start)`, `list_exclusions(policy_id)`
-- [ ] Agent loop: max 6 steps, every tool call logged, final answer as `{decision, reasoning, cited_clauses}`
-- [ ] `POST /claims/triage` + a UI tab
+- [x] Extraction: LLM fills a Pydantic `PolicySummary` schema (policy no., insurer, sum insured, waiting periods, exclusions); validate and retry on bad JSON
+- [x] Tools: `search_policy(query)`, `get_policy_summary(policy_id)`, `check_waiting_period(policy_id, condition, months_since_start)`, `list_exclusions(policy_id)`
+- [x] Agent loop: max 6 steps, every tool call logged, final answer as `{decision, reasoning, cited_clauses}`
+- [x] `POST /claims/triage` + a UI tab
 
 **Claude prompt:** *"Implement the triage agent as a plain tool-calling loop using LiteLLM, without LangChain or LangGraph. I want to see the loop. Add comments explaining each step of the loop."* Writing the loop by hand is what makes you able to explain it.
 

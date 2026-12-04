@@ -14,3 +14,15 @@ If you can't write it, you don't understand it yet.
 4. How does one script talk to both Gemini and Groq?
 
 5. What surprised me:
+
+## Phase 4 – Extraction and claims triage agent
+
+1. Who actually runs a tool: the model or our code?
+
+2. What stops the agent loop from running forever?
+
+3. Why validate the model's JSON with Pydantic instead of trusting it?
+
+4. Why is the policy summary a database queue with a retry time, not a one-off call?
+
+5. What surprised me:
