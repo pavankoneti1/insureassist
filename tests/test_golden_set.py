@@ -11,6 +11,9 @@ from pydantic import ValidationError
 from evals.golden import POLICY_DIRECTORY, Category, GoldenQuestion, load_golden_set
 
 QUESTIONS = load_golden_set()
+# The insurer PDFs are copyrighted, so they are not in the repository (or in CI).
+PDFS_PRESENT = all((POLICY_DIRECTORY / question.document).is_file() for question in QUESTIONS)
+needs_pdfs = pytest.mark.skipif(not PDFS_PRESENT, reason="the sample policy PDFs are not present")
 ANSWERABLE = [question for question in QUESTIONS if question.category is not Category.SHOULD_REFUSE]
 
 
@@ -39,11 +42,13 @@ def test_ids_and_questions_are_unique() -> None:
     assert len({question.question for question in QUESTIONS}) == len(QUESTIONS)
 
 
+@needs_pdfs
 def test_every_document_exists() -> None:
     for question in QUESTIONS:
         assert (POLICY_DIRECTORY / question.document).is_file(), question.id
 
 
+@needs_pdfs
 @pytest.mark.parametrize("question", ANSWERABLE, ids=lambda question: question.id)
 def test_evidence_is_on_a_cited_page(question: GoldenQuestion) -> None:
     """The quote must really appear on one of the pages the answer is said to be on."""

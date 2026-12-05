@@ -1,0 +1,90 @@
+ACME SECURE HEALTH INSURANCE
+Sample Policy Wording (invented for testing, not a real product)
+
+SECTION A: PREAMBLE
+This policy is a contract between the Insured and Acme Secure Health Insurance Limited. We pay the reasonable and customary expenses of an admissible claim, up to the Sum Insured, for the covers listed in Section C, subject to the waiting periods in Section D, the exclusions in Section E and the conditions in Section F.
+
+SECTION B: DEFINITIONS
+1. Hospital
+Hospital means an institution with at least 15 inpatient beds in a town with a population above 10 lakh, and at least 10 inpatient beds elsewhere, with qualified nursing staff on duty round the clock and a qualified doctor in charge.
+2. Day Care Treatment
+Day Care Treatment means a medical procedure that needs less than 24 hours of hospitalisation because of technological advancement, and that would otherwise have needed a stay in hospital.
+3. Pre-existing Disease
+Pre-existing Disease means any condition that was diagnosed, or for which treatment was advised or received, within 48 months before the start date of the first policy with Us.
+4. Policy Year
+Policy Year means a period of twelve months starting on the start date of the policy or on any renewal date.
+=== PAGE ===
+SECTION C: BENEFITS
+1. In-patient Hospitalisation
+If You are admitted to a Hospital on the advice of a doctor because of Illness or Accidental Bodily Injury, We pay the following expenses.
+Room rent, boarding and nursing are paid up to 1.5% of the Sum Insured per day.
+Intensive Care Unit charges are paid up to 3% of the Sum Insured per day.
+Surgeon, anaesthetist and specialist fees, operation theatre charges, medicines, blood and diagnostic tests are paid as actually incurred.
+If You choose a room above the limit, all other expenses except medicines and implants are reduced in the same proportion.
+2. Pre-hospitalisation
+We pay medical expenses incurred up to 45 days before the admission, for the same Illness or Injury.
+3. Post-hospitalisation
+We pay medical expenses incurred up to 90 days after discharge, for the same Illness or Injury.
+4. Road Ambulance
+We pay up to INR 2,500 per hospitalisation for an ambulance that takes You to the nearest Hospital in an emergency.
+5. Annual Health Check-up
+We pay up to INR 2,000 for a preventive health check-up once in every 2 continuous policy years, even if no claim was made.
+=== PAGE ===
+SECTION C: BENEFITS (continued)
+6. Maternity
+Maternity expenses are covered only after 36 months of continuous cover. We pay up to INR 50,000 for a normal delivery and up to INR 75,000 for a caesarean delivery.
+7. New Born Baby
+A new born baby is covered from birth for the first 90 days, up to INR 25,000, if the mother's maternity claim is admissible.
+8. Organ Donor
+We pay the Hospital expenses of the donor for harvesting an organ, if the Insured is the recipient. Pre-hospitalisation and post-hospitalisation expenses of the donor are not paid.
+9. Cumulative Bonus
+For each claim-free Policy Year the Sum Insured increases by 5% of the base Sum Insured, up to a maximum of 50%. After a claim the bonus is reduced by 5%.
+10. AYUSH Treatment
+In-patient treatment under Ayurveda, Yoga, Unani, Siddha or Homeopathy is covered up to the Sum Insured if the stay is at least 24 hours in a government recognised AYUSH Hospital.
+=== PAGE ===
+SECTION D: WAITING PERIODS
+1. Initial Waiting Period (Excl01)
+Expenses for any Illness within the first 45 days after the start date of the first policy are not paid. This waiting period does not apply to claims caused by an Accident.
+2. Pre-existing Diseases (Excl02)
+Expenses for a Pre-existing Disease and its direct complications are not paid until 48 months of continuous cover have been completed.
+3. Specified Diseases (Excl03)
+Expenses for the following are not paid until 30 months of continuous cover have been completed: cataract, hernia, hysterectomy, kidney stones, varicose veins, piles and fistula, and joint replacement surgery.
+If a specified disease is also a Pre-existing Disease, the longer waiting period applies.
+4. Portability
+If You move to this policy from another insurer without a break, the waiting period is reduced by the period of cover You already completed.
+=== PAGE ===
+SECTION E: EXCLUSIONS
+1. Cosmetic Surgery (Excl04)
+Cosmetic or plastic surgery is not covered, unless it is needed to rebuild the body after an Accident, a burn or cancer.
+2. Dental Treatment (Excl05)
+Dental treatment is not covered, except when it is caused by an Accident and needs hospitalisation.
+3. War (Excl06)
+Injury or illness caused by war, invasion, rebellion or military operations is not covered.
+4. Adventure Sports (Excl07)
+Injury from paragliding, skydiving, mountaineering or any sport done as a professional is not covered.
+5. Alcohol and Drugs (Excl08)
+Treatment of alcoholism, drug or substance abuse and the consequences of them is not covered.
+6. Weight Loss (Excl09)
+Treatment for obesity or weight control, including bariatric surgery, is not covered unless the Body Mass Index is above 40.
+7. Infertility (Excl10)
+Treatment for infertility, sterility and assisted reproduction is not covered.
+8. Treatment Outside India (Excl11)
+Medical treatment received outside India is not covered.
+9. Eyesight (Excl12)
+The cost of spectacles, contact lenses and hearing aids is not covered.
+=== PAGE ===
+SECTION F: CONDITIONS
+1. Claim Intimation
+For a planned admission You must inform Us at least 72 hours before. For an emergency admission You must inform Us within 24 hours of the admission.
+2. Claim Documents
+You must send the claim documents within 15 days of discharge from the Hospital.
+3. Claim Settlement
+We settle or reject a claim within 20 days of receiving the last necessary document.
+4. Free Look Period
+You may return a new policy within 15 days of receiving it. If no claim has been made, We refund the premium after deducting the cost of medical examination and stamp duty.
+5. Grace Period
+A renewal premium may be paid up to 30 days after the due date without loss of waiting period credit. If the premium is paid monthly, the grace period is 10 days.
+6. Co-payment
+A co-payment of 10% applies to each claim of an Insured who is above 60 years of age at the time of the first policy.
+7. Cancellation
+You may cancel the policy at any time by writing to Us. If no claim was made, We refund the premium for the unexpired period less 20%.

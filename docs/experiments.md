@@ -54,3 +54,15 @@ off by the provider; they are left out of the averages.
 - Refusal rows move between runs (0.90 to 1.00) because the model's answers vary a little;
   10 refusal questions are too few to rank configurations.
 - Answer-quality runs use the same model for answering and judging, which flatters the scores.
+
+## CI retrieval gate
+
+`.github/workflows/rag-eval.yml` runs on pull requests that touch search code (`app/rag/`,
+`app/ingestion/`, `evals/`). It builds an invented 6-page sample policy (the real insurer PDFs
+are not in git), chunks it into a throwaway Postgres, and asks 20 questions through search only.
+No language model, no keys, no quota.
+
+It fails if hit rate or MRR falls more than 0.05 below `evals/ci/baseline.json`. Baseline is 1.00
+for both, so the gate catches breakage, not small improvements. After an intended change, refresh
+the baseline with `python -m evals.ci_gate --update-baseline` and commit it.
+Faithfulness is not gated: it needs an LLM judge, so it stays a manual run.

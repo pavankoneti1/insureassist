@@ -1,0 +1,6 @@
+{
+  "retrieval_hit_rate": 1.0,
+  "retrieval_mrr": 1.0,
+  "tolerance": 0.05,
+  "questions": 20
+}
