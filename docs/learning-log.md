@@ -26,3 +26,15 @@ If you can't write it, you don't understand it yet.
 4. Why is the policy summary a database queue with a retry time, not a one-off call?
 
 5. What surprised me:
+
+## Phase 5 – Evals and observability
+
+1. What does faithfulness measure, and how can it be high while the answer is still wrong?
+
+2. Why did chunk 400, top-k 5, reranker on win? What did each change do to hit rate and MRR?
+
+3. Take one wrong answer and its Langfuse trace: did it go wrong in retrieval or generation?
+
+4. Why gate CI on retrieval only, and what can that gate not catch?
+
+5. What surprised me:

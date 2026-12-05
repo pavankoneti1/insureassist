@@ -194,11 +194,11 @@ Seven phases over about 6 weeks of evenings (\~10–12 hrs/week). Each phase end
 
 ### Phase 5 – Evals and observability (Week 4) – the phase that sets the project apart
 
-- [ ] Write `golden_set.jsonl`: 50 questions with expected answer + source page (30 factual, 10 tricky, 10 should-refuse)
-- [ ] `run_evals.py`: faithfulness, answer relevancy, context recall (Ragas), plus refusal accuracy; results saved per run with git SHA
-- [ ] Self-host Langfuse; trace each request: retrieval, rerank, LLM call, tokens, latency, cost
-- [ ] Run the experiments: chunk size 400 vs 800, with vs without reranker, top-k 3 vs 8. Record a table in the README
-- [ ] CI: eval runs on PRs touching `app/rag/`; fail if faithfulness drops > 5 points
+- [x] Write `golden_set.jsonl`: 50 questions with expected answer + source page (30 factual, 10 tricky, 10 should-refuse)
+- [x] `run_evals.py`: faithfulness, answer relevancy, retrieval hit rate and MRR (hand-written; Ragas deferred to a later v2), plus refusal accuracy; results saved per run with git SHA
+- [x] Self-host Langfuse (v2); trace each request: retrieval, rerank, LLM call, tokens, latency, cost
+- [x] Run the experiments: chunk size 400 vs 800, with vs without reranker, top-k 3 vs 8. Record a table in the README
+- [x] CI: eval runs on PRs touching `app/rag/`; retrieval-only gate (no LLM, no secrets): fail if hit rate or MRR drops > 0.05; faithfulness stays a manual run
 
 **Understand:** What is faithfulness measuring, and how can it be high while the answer is still wrong? Why did one config win? Show the Langfuse trace of a wrong answer and say where it went wrong (retrieval or generation).
 
