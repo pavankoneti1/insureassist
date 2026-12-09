@@ -13,6 +13,7 @@ from app.api.documents import AppSettings, Database
 from app.core.rate_limit import llm_limit
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
+from app.rag import guardrails
 from app.rag.prompts import MAX_INCIDENT_CHARACTERS
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class TriageRequest(BaseModel):
 @router.post(
     "/triage",
     responses={
+        400: {"description": "The incident looks like an attempt to instruct the model"},
         404: {"description": "No such document"},
         409: {"description": "The document is not ready yet"},
         503: {"description": "No language model could answer, for example at its daily limit"},
@@ -43,6 +45,10 @@ async def triage_claim(
     lists every tool the agent used.
     """
     # Checked before any model is called, so a wrong request costs no quota.
+    try:
+        guardrails.check_user_text(request.incident)
+    except guardrails.UnsafeInputError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     document = await database.get(Document, request.document_id)
     if document is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found.")

@@ -23,7 +23,7 @@ from app.db import session
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
 from app.observability import tracing
-from app.rag import history, pipeline
+from app.rag import guardrails, history, pipeline
 from app.rag.retriever import MAX_QUESTION_CHARACTERS
 
 UNEXPECTED_ERROR_MESSAGE = "Something went wrong while answering. Please try again."
@@ -102,6 +102,7 @@ async def stream_events(
     "",
     response_class=StreamingResponse,
     responses={
+        400: {"description": "The question looks like an attempt to instruct the model"},
         404: {"description": "No such document"},
         409: {"description": "The document is not ready yet"},
     },
@@ -110,6 +111,11 @@ async def chat(
     request: ChatRequest, database: Database, settings: AppSettings
 ) -> StreamingResponse:
     """Answer a question about a ready document, streaming the reply."""
+    # First, so a refused question costs no database work and no model call.
+    try:
+        guardrails.check_user_text(request.question)
+    except guardrails.UnsafeInputError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     # Checked before streaming starts, while a normal error status can still be sent.
     document = await database.get(Document, request.document_id)
     if document is None:

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.db.models import Chunk, Document, DocumentStatus
 from app.observability import tracing
-from app.rag import embeddings, reranker
+from app.rag import embeddings, guardrails, reranker
 
 DEFAULT_TOP_K = 5
 MAX_TOP_K = 20
@@ -217,4 +217,6 @@ async def retrieve(
     with trace.span("fuse_rankings") as span:
         merged = fuse_rankings([by_meaning, by_words], CANDIDATES)
         span.output = chunk_summary(merged)
-    return await rerank(question, merged, top_k, settings)
+    ranked = await rerank(question, merged, top_k, settings)
+    # A PDF is untrusted: excerpts that talk to the model are removed before any prompt is built.
+    return guardrails.drop_suspicious_chunks(ranked)
