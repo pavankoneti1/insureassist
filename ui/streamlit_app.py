@@ -23,7 +23,9 @@ INCOMPLETE_NOTE = "This answer is incomplete. Do not rely on it."
 @st.cache_resource
 def get_client() -> httpx.Client:
     """One HTTP client, reused across screen refreshes."""
-    return api_client.create_client(get_settings().api_url)
+    settings = get_settings()
+    api_key = settings.api_key.get_secret_value() if settings.api_key else None
+    return api_client.create_client(settings.api_url, api_key)
 
 
 def show_upload(client: httpx.Client) -> None:

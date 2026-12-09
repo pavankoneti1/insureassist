@@ -16,9 +16,10 @@ class ApiError(RuntimeError):
     """A request failed. The message can be shown to the user."""
 
 
-def create_client(base_url: str) -> httpx.Client:
-    """Return an HTTP client for the API."""
-    return httpx.Client(base_url=base_url, timeout=TIMEOUT)
+def create_client(base_url: str, api_key: str | None = None) -> httpx.Client:
+    """Return an HTTP client for the API. The key, if any, is sent with every call."""
+    headers = {"X-API-Key": api_key} if api_key else {}
+    return httpx.Client(base_url=base_url, timeout=TIMEOUT, headers=headers)
 
 
 def error_message(response: httpx.Response) -> str:

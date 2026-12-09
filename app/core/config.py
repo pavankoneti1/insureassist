@@ -55,6 +55,22 @@ class Settings(BaseSettings):
     # Where the chat screen finds the API.
     api_url: str = "http://localhost:8000"
 
+    # Comma-separated SHA-256 hashes of the API keys that may call the API. Only hashes are
+    # stored, so a leaked .env does not leak working keys. Empty means "no keys": the API is
+    # open on a laptop and refuses to start in production.
+    api_key_hashes: str = ""
+    # The chat screen sends this key. It is the plain key, so it lives only in .env.
+    api_key: SecretStr | None = None
+    # Per key and minute. Chat and claim checks cost model quota, so they get a lower limit.
+    rate_limit_per_minute: PositiveInt = 60
+    llm_rate_limit_per_minute: PositiveInt = 10
+
+    @property
+    def allowed_key_hashes(self) -> frozenset[str]:
+        """The configured key hashes as a set, lower-cased, without blanks."""
+        parts = (part.strip().lower() for part in self.api_key_hashes.split(","))
+        return frozenset(part for part in parts if part)
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -47,6 +47,8 @@ def test_api_docs_are_hidden_in_production(
 ) -> None:
     """/docs and /openapi.json are available locally and hidden in production."""
     monkeypatch.setenv("ENVIRONMENT", environment)
+    # Production refuses to start without keys.
+    monkeypatch.setenv("API_KEY_HASHES", "0" * 64)
     client = TestClient(create_app())
 
     assert client.get("/docs").status_code == status

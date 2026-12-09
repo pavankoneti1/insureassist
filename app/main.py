@@ -3,10 +3,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.api import chat, claims, documents, health
 from app.core import redis_client
+from app.core.auth import check_startup_settings, require_api_key
 from app.core.config import get_settings
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db import session
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
     """Build the application and attach its routers."""
     settings = get_settings()
     configure_logging(settings.log_level)
+    check_startup_settings(settings)
     # The interactive docs describe every endpoint, so they are hidden in production.
     docs_url = None if settings.environment == "production" else "/docs"
     openapi_url = None if settings.environment == "production" else "/openapi.json"
@@ -37,6 +39,8 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=openapi_url,
         lifespan=lifespan,
+        # Default deny: every route needs a key unless auth.PUBLIC_PATHS lists it.
+        dependencies=[Depends(require_api_key)],
     )
     application.add_middleware(RequestContextMiddleware)
     application.include_router(health.router)

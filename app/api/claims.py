@@ -1,22 +1,22 @@
 """Check an incident against one policy with the triage agent.
 
-No authentication yet (planned for Phase 6): the API must only be reachable from this machine.
-Each request makes up to six model calls, so it needs a rate limit before it is ever public.
+Needs an API key. Each request makes up to six model calls, so the per-key limit is the low one.
 """
 import logging
 import uuid
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.agent import triage
 from app.api.documents import AppSettings, Database
+from app.core.rate_limit import llm_limit
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
 from app.rag.prompts import MAX_INCIDENT_CHARACTERS
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/claims", tags=["claims"])
+router = APIRouter(prefix="/claims", tags=["claims"], dependencies=[Depends(llm_limit)])
 
 
 class TriageRequest(BaseModel):

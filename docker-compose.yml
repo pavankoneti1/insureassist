@@ -50,6 +50,8 @@ services:
       PRIMARY_MODEL: ${PRIMARY_MODEL:-}
       FALLBACK_MODEL: ${FALLBACK_MODEL:-}
       RERANK_ENABLED: ${RERANK_ENABLED:-}
+      # Only the hashes: the API can check keys but cannot recreate them.
+      API_KEY_HASHES: ${API_KEY_HASHES:-}
       <<: *tracing
       # File change events do not cross from Windows into containers, so poll instead.
       WATCHFILES_FORCE_POLLING: "true"
@@ -107,6 +109,8 @@ services:
       dockerfile: docker/ui.Dockerfile
     environment:
       API_URL: http://api:8000
+      # The chat screen sends this key with every call.
+      API_KEY: ${API_KEY:-}
     ports:
       # Set UI_PORT in .env if another program already uses 8501.
       - "127.0.0.1:${UI_PORT:-8501}:8501"

@@ -1,7 +1,4 @@
-"""Upload policy PDFs and check their ingestion status.
-
-No authentication yet (planned for Phase 6): the API must only be reachable from this machine.
-"""
+"""Upload policy PDFs and check their ingestion status. Every call needs an API key."""
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -16,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.logging import request_id_var
+from app.core.rate_limit import general_limit
 from app.db.models import Document, DocumentStatus, ExtractionStatus, Policy
 from app.db.session import get_session
 from app.ingestion import lifecycle, queue, storage
@@ -26,7 +24,7 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/documents", tags=["documents"])
+router = APIRouter(prefix="/documents", tags=["documents"], dependencies=[Depends(general_limit)])
 
 Database = Annotated[AsyncSession, Depends(get_session)]
 AppSettings = Annotated[Settings, Depends(get_settings)]

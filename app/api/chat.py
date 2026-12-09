@@ -2,7 +2,7 @@
 
 Events, in order: "session", any number of "token", then "sources" or "error", then "done".
 
-No authentication yet (planned for Phase 6): the API must only be reachable from this machine.
+Needs an API key and is limited per key, because every answer costs model quota.
 """
 import json
 import logging
@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.documents import AppSettings, Database
 from app.core.config import Settings
 from app.core.logging import request_id_var
+from app.core.rate_limit import llm_limit
 from app.db import session
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
@@ -28,7 +29,7 @@ from app.rag.retriever import MAX_QUESTION_CHARACTERS
 UNEXPECTED_ERROR_MESSAGE = "Something went wrong while answering. Please try again."
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/chat", tags=["chat"])
+router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(llm_limit)])
 
 
 class ChatRequest(BaseModel):
