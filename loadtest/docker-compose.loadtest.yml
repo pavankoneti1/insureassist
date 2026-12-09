@@ -1,0 +1,25 @@
+# Load-test overrides. Use together with the main file:
+#   docker compose -f docker-compose.yml -f loadtest/docker-compose.loadtest.yml up -d
+# The API runs with a pretend language model, no provider keys and limits high enough that the
+# test measures speed, not the rate limiter. Do not use this for anything but load tests.
+services:
+  api:
+    command: uvicorn loadtest.mock_app:app --host 0.0.0.0 --port 8000
+    environment:
+      GEMINI_API_KEY: ""
+      GROQ_API_KEY: ""
+      # Langfuse is not started for load tests, so tracing would only log failed sends.
+      LANGFUSE_PUBLIC_KEY: ""
+      LANGFUSE_SECRET_KEY: ""
+      RATE_LIMIT_PER_MINUTE: "100000"
+      LLM_RATE_LIMIT_PER_MINUTE: "100000"
+      # Switch off to measure the same load without the cache.
+      SEMANTIC_CACHE_ENABLED: ${SEMANTIC_CACHE_ENABLED:-true}
+      MOCK_LLM_THINK_SECONDS: ${MOCK_LLM_THINK_SECONDS:-0.4}
+    volumes:
+      - ./loadtest:/code/loadtest:ro
+  # No keys either, so the worker cannot spend quota on summary extraction.
+  worker:
+    environment:
+      GEMINI_API_KEY: ""
+      GROQ_API_KEY: ""

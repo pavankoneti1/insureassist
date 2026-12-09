@@ -12,3 +12,6 @@ data/brochures/
 # Downloaded model files (only the folder at the project root).
 /models/
 *.log
+
+# Locust output; the numbers worth keeping go in docs/loadtest.md
+loadtest/results/
