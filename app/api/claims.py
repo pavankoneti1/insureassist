@@ -2,6 +2,7 @@
 
 Needs an API key. Each request makes up to six model calls, so the per-key limit is the low one.
 """
+import asyncio
 import logging
 import uuid
 
@@ -34,6 +35,7 @@ class TriageRequest(BaseModel):
         404: {"description": "No such document"},
         409: {"description": "The document is not ready yet"},
         503: {"description": "No language model could answer, for example at its daily limit"},
+        504: {"description": "The check took too long"},
     },
 )
 async def triage_claim(
@@ -57,7 +59,16 @@ async def triage_claim(
             status.HTTP_409_CONFLICT, f"The document is not ready (status: {document.status})."
         )
     try:
-        return await triage.triage_claim(database, request.document_id, request.incident, settings)
+        # One deadline for the whole agent loop, on top of each model call's own timeout.
+        return await asyncio.wait_for(
+            triage.triage_claim(database, request.document_id, request.incident, settings),
+            settings.triage_timeout_seconds,
+        )
+    except TimeoutError as error:
+        raise HTTPException(
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            "The claim check took too long. Please try again, or shorten the description.",
+        ) from error
     except gateway.LLMUnavailableError as error:
         # Quota or an outage: the message is ours, never the provider's.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error

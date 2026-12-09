@@ -1,4 +1,5 @@
 """Per-caller request limits kept in Redis (fixed window)."""
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -9,6 +10,7 @@ from fastapi import Depends, HTTPException, status
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.core import redis_client
 from app.core.auth import Caller
 from app.core.config import Settings, get_settings
 from app.core.redis_client import get_redis
@@ -39,11 +41,12 @@ async def check_rate_limit(
     key = f"{KEY_PREFIX}:{bucket}:{caller}:{window_start}"
     try:
         # One round trip, and EXPIRE is sent together with INCR so a counter never lives forever.
-        async with redis.pipeline(transaction=True) as pipe:
-            pipe.incr(key)
-            pipe.expire(key, WINDOW_SECONDS, nx=True)
-            count, _ = await pipe.execute()
-    except (RedisError, OSError) as error:
+        async with asyncio.timeout(redis_client.OPTIONAL_TIMEOUT_SECONDS):
+            async with redis.pipeline(transaction=True) as pipe:
+                pipe.incr(key)
+                pipe.expire(key, WINDOW_SECONDS, nx=True)
+                count, _ = await pipe.execute()
+    except (RedisError, OSError, TimeoutError) as error:
         logger.warning("rate limiter skipped: %s", type(error).__name__)
         return LimitResult(allowed=True)
     if count <= limit:

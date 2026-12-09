@@ -106,9 +106,10 @@ async def lookup(
 ) -> CachedAnswer | None:
     """Return a cached answer for a question about this document, or None."""
     try:
-        stored = await redis_client.get_redis().lrange(cache_key(document_id), 0, -1)
+        async with asyncio.timeout(redis_client.OPTIONAL_TIMEOUT_SECONDS):
+            stored = await redis_client.get_redis().lrange(cache_key(document_id), 0, -1)
         entries = [json.loads(item) for item in stored]
-    except (RedisError, ValueError) as error:
+    except (RedisError, ValueError, TimeoutError) as error:
         logger.warning("semantic cache unreadable: %s", type(error).__name__)
         return None
     return best_match(entries, question, vector, settings.cache_similarity_threshold)
@@ -132,10 +133,11 @@ async def store(
     }
     try:
         # A transaction, so the list can never be left without its size limit or expiry.
-        async with redis_client.get_redis().pipeline(transaction=True) as commands:
-            commands.rpush(key, json.dumps(entry))
-            commands.ltrim(key, -MAX_ENTRIES_PER_DOCUMENT, -1)
-            commands.expire(key, settings.cache_ttl_seconds)
-            await commands.execute()
-    except RedisError as error:
+        async with asyncio.timeout(redis_client.OPTIONAL_TIMEOUT_SECONDS):
+            async with redis_client.get_redis().pipeline(transaction=True) as commands:
+                commands.rpush(key, json.dumps(entry))
+                commands.ltrim(key, -MAX_ENTRIES_PER_DOCUMENT, -1)
+                commands.expire(key, settings.cache_ttl_seconds)
+                await commands.execute()
+    except (RedisError, TimeoutError) as error:
         logger.warning("semantic cache not saved: %s", type(error).__name__)

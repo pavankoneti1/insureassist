@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # Traces hold questions, excerpts and answers. Turn this off to keep only timings and counts.
     trace_capture_text: bool = True
 
+    # Longest a single database statement may run. The worker shares this limit.
+    db_statement_timeout_seconds: PositiveInt = 30
+    # Longest a claim check may take in total. It makes several model calls one after another.
+    triage_timeout_seconds: PositiveFloat = 120
+
     # Where the chat screen finds the API.
     api_url: str = "http://localhost:8000"
 

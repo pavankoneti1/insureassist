@@ -6,6 +6,9 @@ from redis.asyncio import Redis
 from app.core.config import get_settings
 
 TIMEOUT_SECONDS = 5
+# Redis helps with speed (limits, cache, chat memory) but is never worth a slow answer. Those
+# optional uses give up after this long and carry on without it.
+OPTIONAL_TIMEOUT_SECONDS = 1.0
 
 
 @lru_cache

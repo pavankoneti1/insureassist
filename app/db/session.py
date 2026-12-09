@@ -13,11 +13,18 @@ CONNECT_TIMEOUT_SECONDS = 5
 @lru_cache
 def get_engine() -> AsyncEngine:
     """Return the one engine for this process. It holds a pool of reusable connections."""
+    settings = get_settings()
     return create_async_engine(
-        get_settings().database_url.get_secret_value(),
+        settings.database_url.get_secret_value(),
         # Test a pooled connection before using it, so a database restart does not break requests.
         pool_pre_ping=True,
-        connect_args={"timeout": CONNECT_TIMEOUT_SECONDS},
+        connect_args={
+            "timeout": CONNECT_TIMEOUT_SECONDS,
+            # A stuck query is stopped by Postgres itself instead of holding a connection forever.
+            "server_settings": {
+                "statement_timeout": str(settings.db_statement_timeout_seconds * 1000)
+            },
+        },
     )
 
 
