@@ -6,6 +6,7 @@ Needs an API key and is limited per key, because every answer costs model quota.
 """
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import asdict
@@ -23,7 +24,7 @@ from app.db import session
 from app.db.models import Document, DocumentStatus
 from app.llm import gateway
 from app.observability import tracing
-from app.rag import guardrails, history, pipeline
+from app.rag import guardrails, history, pipeline, semantic_cache
 from app.rag.retriever import MAX_QUESTION_CHARACTERS
 
 UNEXPECTED_ERROR_MESSAGE = "Something went wrong while answering. Please try again."
@@ -46,6 +47,34 @@ def format_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+async def find_cached_answer(
+    request: ChatRequest, turns: list[history.Turn], settings: Settings
+) -> tuple[list[float] | None, semantic_cache.CachedAnswer | None]:
+    """Look for a reusable answer. Returns the question's vector (for storing later) and any hit.
+
+    Follow-ups are never cached: "what about abroad?" means something different in every
+    conversation, so the same words must not share an answer.
+    """
+    if not settings.semantic_cache_enabled or turns:
+        return None, None
+    question = request.question.strip()
+    started = time.perf_counter()
+    vector = await semantic_cache.embed_question(question, settings)
+    if vector is None:
+        return None, None
+    hit = await semantic_cache.lookup(request.document_id, question, vector, settings)
+    # Numbers only, so the log shows the hit rate and lookup cost without storing questions.
+    logger.info(
+        "semantic cache lookup",
+        extra={
+            "cache_hit": hit is not None,
+            "similarity": round(hit.similarity, 4) if hit else None,
+            "lookup_ms": round((time.perf_counter() - started) * 1000, 1),
+        },
+    )
+    return vector, hit
+
+
 async def stream_events(
     request: ChatRequest, session_id: uuid.UUID, settings: Settings
 ) -> AsyncIterator[str]:
@@ -58,6 +87,20 @@ async def stream_events(
         metadata={"document_id": str(request.document_id), "request_id": request_id_var.get()},
     )
     turns = await history.load_turns(session_id, request.document_id)
+    question_vector, cached = await find_cached_answer(request, turns, settings)
+    if cached is not None:
+        # Same events as a fresh answer, so the screen cannot tell the difference.
+        yield format_event("token", {"text": cached.answer})
+        yield format_event("sources", cached.sources)
+        trace.finish(
+            cached.answer,
+            {"cache_hit": True, "similarity": cached.similarity, "warning": None},
+        )
+        await history.save_turn(
+            session_id, request.document_id, history.Turn(request.question.strip(), cached.answer)
+        )
+        yield format_event("done", {})
+        return
     pieces: list[str] = []
     try:
         # The stream outlives the request's own database session, so it opens one.
@@ -69,19 +112,32 @@ async def stream_events(
                     pieces.append(item)
                     yield format_event("token", {"text": item})
                     continue
-                yield format_event("sources", asdict(item))
+                sources = asdict(item)
+                yield format_event("sources", sources)
                 trace.finish(
                     "".join(pieces),
                     {
                         "cited": [citation.number for citation in item.citations],
                         "not_found": item.not_found,
                         "warning": item.warning,
+                        "cache_hit": False,
                     },
                 )
-                # An unverified answer must not shape the next question.
+                # An unverified answer must not shape the next question, or be reused.
                 if item.warning is None:
-                    turn = history.Turn(request.question.strip(), "".join(pieces))
+                    answer = "".join(pieces)
+                    turn = history.Turn(request.question.strip(), answer)
                     await history.save_turn(session_id, request.document_id, turn)
+                    # "I could not find this" depends on retrieval luck, so it is not reused.
+                    if question_vector is not None and not item.not_found:
+                        await semantic_cache.store(
+                            request.document_id,
+                            request.question.strip(),
+                            question_vector,
+                            answer,
+                            sources,
+                            settings,
+                        )
     # The response has already started, so failures are reported as an event.
     except Exception as error:
         trace.finish(metadata={"error": type(error).__name__, "partial": bool(pieces)})

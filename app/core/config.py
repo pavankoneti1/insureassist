@@ -1,9 +1,9 @@
 """All application settings, read from environment variables and .env in one place."""
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import PositiveFloat, PositiveInt, SecretStr
+from pydantic import Field, PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     api_key_hashes: str = ""
     # The chat screen sends this key. It is the plain key, so it lives only in .env.
     api_key: SecretStr | None = None
+    # Reuse an earlier answer to a same-meaning question about the same document. A higher
+    # threshold means fewer, safer hits; below about 0.9 different questions start to match.
+    semantic_cache_enabled: bool = True
+    cache_similarity_threshold: Annotated[float, Field(gt=0, le=1)] = 0.95
+    cache_ttl_seconds: PositiveInt = 24 * 60 * 60
+
     # Per key and minute. Chat and claim checks cost model quota, so they get a lower limit.
     rate_limit_per_minute: PositiveInt = 60
     llm_rate_limit_per_minute: PositiveInt = 10

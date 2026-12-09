@@ -205,7 +205,12 @@ def test_an_answer_leaves_a_trace_with_the_question_answer_and_citations(
     assert traces[0]["name"] == "chat"
     assert traces[0]["input"] == "Waiting period?"
     assert traces[-1]["output"] == "24 months [1]."
-    assert traces[-1]["metadata"] == {"cited": [1], "not_found": False, "warning": None}
+    assert traces[-1]["metadata"] == {
+        "cited": [1],
+        "not_found": False,
+        "warning": None,
+        "cache_hit": False,
+    }
 
 
 def test_a_failed_answer_is_traced_with_the_error_type(

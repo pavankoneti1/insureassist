@@ -4,6 +4,7 @@ import pytest
 
 from app.core import rate_limit
 from app.observability import tracing
+from app.rag import semantic_cache
 
 
 class AlwaysAllowRedis:
@@ -41,6 +42,22 @@ def no_real_rate_limit_redis():
     rate_limit.get_redis = AlwaysAllowRedis
     yield
     rate_limit.get_redis = original
+
+
+@pytest.fixture(autouse=True)
+def no_real_semantic_cache():
+    """Route tests must not load the embedding model; no vector means the cache is skipped.
+
+    Not built on the monkeypatch fixture, for the reason given above.
+    """
+
+    async def no_vector(*_: object) -> None:
+        return None
+
+    original = semantic_cache.embed_question
+    semantic_cache.embed_question = no_vector
+    yield
+    semantic_cache.embed_question = original
 
 
 @pytest.fixture(autouse=True)
